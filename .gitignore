@@ -218,3 +218,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Track 03 / benchopt ---
+outputs/
+debug_submissions/
+__cache__/
+*.parquet
+*.zip
+*.pt
+*.ckpt
+*.joblib
+*.npz
+data/
+lightning_logs/
