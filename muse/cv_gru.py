@@ -8,6 +8,7 @@ only scored by the average of the fold models).
 """
 
 import argparse
+import os
 import json
 import sys
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from sklearn.model_selection import GroupKFold
+from sklearn.model_selection import GroupKFold, KFold
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mlib import class_values, decode, features, load, score, structure, window_weight  # noqa: E402
@@ -28,6 +29,51 @@ START = False           # append recording-start features (first window) to ever
 PGRID = False           # append one input: log-odds that the recording start is a device start
 FEAT = "v1"
 POST = None             # None | "class0" | "extra": use post-N2 windows of training recordings
+SYNTH = 0               # synthetic trimmed crops per long on-grid training recording
+REVE = False            # append stacked per-window log-probabilities (out-of-fold for train+val):
+                        # True = per-window REVE, or a list of "<kaggle_out subdir>/<prefix>" sources
+EMB = None              # cfg "femb": {"enc": "reve"|"cbramod", "dim": n}: PCA of frozen pretrained-encoder
+                        # embeddings (muse/embed_frozen.py), appended after the stacked log-probs
+SIGS = None             # channel-subset features: indices into (TP9, AF7, AF8, TP10, AF7-AF8, TP9-TP10)
+KOUT = Path(__file__).resolve().parents[2] / "data/kaggle_out"
+
+
+def reve_sources():
+    return ["muse_reve/reve"] if REVE is True else list(REVE)
+
+
+def make_synth(parts, mu, sd, seed=123):
+    """Synthetic trimmed recordings: random crops of long on-grid train/val
+    nights starting 15.2-24.9 min before N2 at an arbitrary sample offset
+    (off the 30-s grid, no device-start transient), windowed like the task."""
+    from features import start_features, window_features
+    rng = np.random.default_rng(seed)
+    out, g = [], 0                                   # g: index in seqs (train then val)
+    for s in ("train", "val"):
+        d = parts[s]
+        rec, k, N, r = structure(d)
+        for i, (o, n) in enumerate(zip(d["rec_off"], d["rec_n"])):
+            m = rec == i
+            onset = int(n) * 640                     # on-grid: last window ends at N2
+            if abs(r[m][-1]) < 1e-3 and onset / 128 >= 15.2 * 60 + 10:
+                for _ in range(SYNTH):
+                    dur = rng.uniform(15.2 * 60, min(24.9 * 60, onset / 128 - 5))
+                    start = onset - int(round(dur * 128))
+                    if start % 3840 == 0:            # never land back on the 30-s grid
+                        start += 1
+                    nw = (onset - start) // 640
+                    W = d["sig"][:, o + start:o + start + nw * 640].reshape(4, nw, 640).transpose(1, 0, 2)
+                    rr = (onset - (start + (np.arange(nw) + 1) * 640)) / 128.0
+                    x = ((window_features(W, 128.0) - mu) / sd).astype(np.float32)
+                    if PGRID:
+                        x = np.concatenate([x, np.zeros((nw, 1), np.float32)], 1)
+                    kk = np.arange(nw)
+                    ww = window_weight(np.minimum(rr, 600.0), np.full(nw, nw)).astype(np.float32)
+                    out.append(((x, kk, class_of(rr), None, ww, rr.astype(np.float32)), g,
+                                start_features(W[0], 128.0)))
+            g += 1
+    print(f"synthetic trimmed recordings: {len(out)}", flush=True)
+    return out
 
 
 def build():
@@ -36,8 +82,33 @@ def build():
     parts = {s: load(s) for s in ("train", "val", "test")}
     feats = {s: features(s, version=FEAT) for s in parts}
     train_gru.CH_MASK = channel_masks(feats["train"].shape[1])
+    n_base = feats["train"].shape[1]
+    if SIGS is not None:       # keep only the features of the chosen signals (6 x 35 layout)
+        cols = np.concatenate([np.arange(s_ * 35, (s_ + 1) * 35) for s_ in SIGS])
+        feats = {s: feats[s][:, cols] for s in feats}
+        train_gru.CH_MASK = channel_masks(210)[:, cols]
+        n_base = len(cols)
+    if REVE:                   # stacked REVE log-probs: OOF on train+val, full model on test
+        oof = np.concatenate([np.load(KOUT / f"{src}_oof_tv.npy") for src in reve_sources()], 1)
+        rv = {"train": oof[:len(feats["train"])], "val": oof[len(feats["train"]):],
+              "test": np.concatenate([np.load(KOUT / f"{src}_test_full.npy") for src in reve_sources()], 1)}
+        assert len(rv["val"]) == len(feats["val"]) and len(rv["test"]) == len(feats["test"])
+        rmu, rsd = oof.mean(0), oof.std(0) + 1e-6
+        build.reve_norm = (rmu, rsd)
+        feats = {s: np.concatenate([feats[s], (rv[s] - rmu) / rsd], 1) for s in feats}
+    if EMB:                    # frozen embeddings: PCA fitted on train+val (no labels involved)
+        from sklearn.decomposition import PCA
+        from mlib import ARR as _ARR
+        E = {s: np.load(_ARR / f"emb_{EMB['enc']}_{s}.npy").reshape(len(feats[s]), -1).astype(np.float32)
+             for s in feats}
+        pca = PCA(int(EMB["dim"]), random_state=0).fit(np.concatenate([E["train"], E["val"]]))
+        build.emb_pca = (pca.mean_.astype(np.float32), pca.components_.astype(np.float32))
+        feats = {s: np.concatenate([feats[s], pca.transform(E[s]).astype(np.float32)], 1) for s in feats}
     Ftv = np.concatenate([feats["train"], feats["val"]])
     mu, sd = Ftv.mean(0), Ftv.std(0) + 1e-6
+    if REVE or EMB:            # stacked columns use all channels: never dropped by channel augmentation
+        train_gru.CH_MASK = np.concatenate([channel_masks(n_base), np.zeros((4, Ftv.shape[1] - n_base), bool)], 1)
+        train_gru.N_STACK = Ftv.shape[1] - n_base
     from mlib import ARR, meta
     from features import start_features
     seqs, subj, y_all, k_all, rec_all, r_all = [], [], [], [], [], []
@@ -97,6 +168,7 @@ def build():
     if PGRID:                       # the extra scalar depends on all channels: never dropped
         train_gru.CH_MASK = np.concatenate([train_gru.CH_MASK, np.zeros((4, 1), bool)], 1)
     build.norm = (mu, sd)
+    build.synth = make_synth(parts, mu, sd) if SYNTH else []
     return (seqs, np.array(subj), np.concatenate(y_all), np.concatenate(k_all),
             np.concatenate(rec_all), np.concatenate(r_all), test, train_seqs)
 
@@ -112,7 +184,11 @@ def main():
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     cfg = json.loads(args.cfg)
-    global DEV, FEAT, POST, START, PGRID
+    global DEV, FEAT, POST, START, PGRID, SYNTH, REVE, SIGS, EMB
+    SIGS = cfg.pop("sigs", None)
+    SYNTH = int(cfg.pop("synth", 0))
+    REVE = cfg.pop("reve", False)
+    EMB = cfg.pop("femb", None)
     DEV = bool(cfg.pop("dev", False))
     START = bool(cfg.pop("start", False))
     PGRID = bool(cfg.pop("pgrid", False))
@@ -139,7 +215,10 @@ def main():
     oof = np.zeros((len(y), width), np.float32)
     pt = np.zeros((len(yt), width), np.float32)
     t0 = time.time()
-    for f, (tr, te) in enumerate(GroupKFold(5).split(np.zeros(len(seqs)), groups=subj)):
+    # SLEEP_FOLDS=record: folds over recordings, participants shared (like the warm-up test set)
+    folds = (KFold(5, shuffle=True, random_state=0).split(np.zeros(len(seqs))) if os.environ.get("SLEEP_FOLDS") == "record"
+             else GroupKFold(5).split(np.zeros(len(seqs)), groups=subj))
+    for f, (tr, te) in enumerate(folds):
         if PGRID:                                   # fill the start log-odds column
             from sklearn.model_selection import cross_val_predict, StratifiedKFold
             lr = LogisticRegression(C=0.1, max_iter=5000)
@@ -155,7 +234,16 @@ def main():
                 seqs[i][0][:, -1] = logit(p)
             for j, p in enumerate(lr.predict_proba(Z_test)[:, 1]):
                 tseqs[j][0][:, -1] = logit(p)
+            # synthetic crops are trimmed by construction; their first window
+            # still carries a device-start DC offset, so they get the input of a
+            # real trimmed recording: a draw from the fold's real trimmed logits
+            real_trim = [logit(p) for i, p in zip(tr, p_tr) if not grid_tv[i]]
+            rng_s = np.random.default_rng(f)
+            for sq, src, stf in build.synth:
+                sq[0][:, -1] = real_trim[rng_s.integers(len(real_trim))]
         trs = [train_seqs[i] for i in tr]
+        tr_set = set(tr.tolist())
+        trs += [sq for sq, src, stf in build.synth if src in tr_set]
         pg_te = pg_test = None
         if gated:                                   # P(on-grid) from the recording start
             mu_s, sd_s = st_tv[tr].mean(0), st_tv[tr].std(0) + 1e-6

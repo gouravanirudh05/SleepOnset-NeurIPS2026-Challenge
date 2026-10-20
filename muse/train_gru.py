@@ -127,6 +127,30 @@ def lattice_proba(logits, k, spread):
     return pi * P + (1 - pi) * cont
 
 
+class SleepTCN(nn.Module):
+    """Causal temporal CNN over the window sequence: dilated causal 1-D
+    convolutions (receptive field ~63 windows = 5 min), residual blocks."""
+
+    def __init__(self, d_in, hidden=96, emb=96, drop=0.25, layers=6, n_out=K):
+        super().__init__()
+        self.inp = nn.Sequential(nn.Dropout(drop), nn.Linear(d_in, emb), nn.GELU(),
+                                 nn.LayerNorm(emb))
+        self.proj = nn.Linear(emb + N_TIME, hidden)
+        self.convs = nn.ModuleList([nn.Conv1d(hidden, hidden, 3, dilation=2 ** i) for i in range(layers)])
+        self.norms = nn.ModuleList([nn.LayerNorm(hidden) for _ in range(layers)])
+        self.drop = nn.Dropout(drop)
+        self.head = nn.Sequential(nn.Dropout(drop), nn.Linear(hidden + emb + N_TIME, n_out))
+
+    def forward(self, x, k, h=None):
+        e = torch.cat([self.inp(x), SleepGRU.time_feats(k)], -1)
+        z = self.proj(e).transpose(1, 2)                       # (B, H, L)
+        for conv, norm in zip(self.convs, self.norms):
+            pad = conv.dilation[0] * 2                         # left padding only: causal
+            y = conv(F.pad(z, (pad, 0)))
+            z = z + self.drop(F.gelu(norm(y.transpose(1, 2)).transpose(1, 2)))
+        return self.head(torch.cat([z.transpose(1, 2), e], -1)), None
+
+
 def sequences(split, mu, sd):
     d = load(split)
     rec, k, N, r = structure(d)
@@ -156,13 +180,43 @@ def batchify(seqs, ids):
 
 
 CH_MASK = None          # (4, d) bool from features.channel_masks, set by the caller
+N_STACK = 0             # stacked log-prob columns at the end of the feature layout, set by the caller
 
 
-def augment(x, gen, noise=0.1, p_drop=0.15):
+def mirror_perm(d):
+    """Column permutation that swaps left and right (TP9<->TP10, AF7<->AF8) in the
+    v1 feature block (6 signals x 35, all sign-invariant); other columns stay."""
+    from features import N_PER_SIG
+    perm = np.arange(d)
+    for s_, t_ in enumerate((3, 2, 1, 0, 4, 5)):
+        perm[s_ * N_PER_SIG:(s_ + 1) * N_PER_SIG] = np.arange(t_ * N_PER_SIG, (t_ + 1) * N_PER_SIG)
+    return torch.as_tensor(perm)
+
+
+def augment(x, gen, noise=0.1, p_drop=0.15, p_stack=0.0, p_feat=0.0, p_mirror=0.0):
     """Feature noise + simulated loss of one Muse channel: every feature that
-    depends on it is set to its training mean (0 after standardisation)."""
+    depends on it is set to its training mean (0 after standardisation).
+    p_stack: share of sequences whose stacked log-prob inputs are hidden (set to 0);
+    p_feat: share whose hand-made features are hidden instead (never both);
+    p_mirror: share whose hand-made features are mirrored left/right."""
     x = x + noise * torch.randn(x.shape, generator=gen)
     B = x.shape[0]
+    if p_mirror > 0:
+        d = CH_MASK.shape[1]
+        perm = torch.cat([r * d + mirror_perm(d) for r in range(x.shape[-1] // d)])
+        for b in torch.nonzero(torch.rand(B, generator=gen) < p_mirror).flatten().tolist():
+            x[b] = x[b][:, perm]
+    if p_stack > 0 and N_STACK:
+        d = CH_MASK.shape[1]
+        cols = torch.cat([torch.arange(r * d + d - N_STACK, (r + 1) * d) for r in range(x.shape[-1] // d)])
+        u = torch.rand(B, generator=gen)
+        for b in torch.nonzero(u < p_stack).flatten().tolist():
+            x[b, :, cols] = 0.0
+        if p_feat > 0:
+            keep = torch.zeros(x.shape[-1], dtype=torch.bool)
+            keep[cols] = True
+            for b in torch.nonzero((u >= p_stack) & (u < p_stack + p_feat)).flatten().tolist():
+                x[b, :, ~keep] = 0.0
     drop = torch.rand(B, generator=gen) < p_drop
     if drop.any():
         mask = torch.as_tensor(CH_MASK)
@@ -215,9 +269,9 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
     if cfg.get("head") in ("lattice", "gated"):
         n_out = 1 + M_LAT + K
         spread = cont_spread()
-    arch = SleepTF if cfg.get("arch") == "tf" else SleepGRU
+    arch = {"tf": SleepTF, "tcn": SleepTCN}.get(cfg.get("arch"), SleepGRU)
     model = arch(tr_seqs[0][0].shape[1], cfg.get("hidden", 96), cfg.get("emb", 64),
-                 cfg.get("drop", 0.25), cfg.get("layers", 2 if arch is SleepTF else 1), n_out)
+                 cfg.get("drop", 0.25), cfg.get("layers", {SleepTF: 2, SleepTCN: 6}.get(arch, 1)), n_out)
     lr = cfg.get("lr", 2e-3)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=cfg.get("wd", 1e-2))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * int(np.ceil(len(tr_seqs) / 16)))
@@ -227,7 +281,9 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
         perm = torch.randperm(len(tr_seqs), generator=gen).tolist()
         for i in range(0, len(perm), 16):
             x, k, c, wt, rr = batchify(tr_seqs, perm[i:i + 16])
-            logits, _ = model(augment(x, gen, cfg.get("noise", 0.1), cfg.get("p_drop", 0.15)), k)
+            logits, _ = model(augment(x, gen, cfg.get("noise", 0.1), cfg.get("p_drop", 0.15),
+                                      cfg.get("stack_drop", 0.0), cfg.get("feat_drop", 0.0),
+                                      cfg.get("mirror", 0.0)), k)
             if cfg.get("smooth", 0.0) > 0:
                 q, valid = soft_targets(c, cfg["smooth"])
                 ll = -(q * F.log_softmax(logits, -1)).sum(-1)

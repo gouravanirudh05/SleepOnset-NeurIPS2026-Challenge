@@ -39,8 +39,14 @@ def main():
         cv_gru.DEV = bool(cfg.get("dev", False))
         cv_gru.FEAT = cfg.get("feat", "v1")
         cv_gru.POST = cfg.get("post")
+        cv_gru.REVE = cfg.get("reve", False)
+        cv_gru.SIGS = cfg.get("sigs")
         seqs, subj, y, k, rec, r, (yt, kt, rect, tseqs), train_seqs = cv_gru.build()
         mu, sd = cv_gru.build.norm
+        extra = {"mu": torch.as_tensor(mu), "sd": torch.as_tensor(sd)}
+        if cv_gru.REVE:
+            extra.update(reve_mu=torch.as_tensor(cv_gru.build.reve_norm[0]),
+                         reve_sd=torch.as_tensor(cv_gru.build.reve_norm[1]))
         values = class_values(r)
         lat = cfg.get("head") in ("lattice", "gated")
         gate, pg_test = None, None
@@ -61,7 +67,8 @@ def main():
         Pt, states = 0, []
         for seed in args.seeds:
             t = time.time()
-            m = train_gru.train_one(seed, train_seqs, None, args.epochs, values, [], cfg)
+            m = train_gru.train_one(seed + int(cfg.get("seed_offset", 0)), train_seqs, None,
+                                    args.epochs, values, [], cfg)
             states.append({k_: v.detach().cpu() for k_, v in m.state_dict().items()})
             Pt = Pt + train_gru.posterior(m, tseqs, len(yt), lat, pg_test) / len(args.seeds)
             print(f"  {name} seed {seed} ({time.time()-t:.0f}s)", flush=True)
@@ -69,7 +76,7 @@ def main():
         print(f"{name}: test W-bMAE {w:.2f}", flush=True)
         # class edges of this process (SLEEP_CLASSES) travel with the group
         torch.save({"cfg": cfg, "members": states, "edges": torch.as_tensor(mlib.EDGES),
-                    "values": torch.as_tensor(values), **({"gate": gate} if gate else {})},
+                    "values": torch.as_tensor(values), **({"gate": gate} if gate else {}), **extra},
                    args.out / f"group_{name}.pt")
         np.save(args.out / f"test_proba_{name}.npy", Pt.astype(np.float32))
         if not lat:

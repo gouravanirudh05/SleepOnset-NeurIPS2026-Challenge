@@ -8,9 +8,11 @@ rest of the recording after the pre-N2 windows on the same 5-s grid.
 
 Writes ``post_{split}.npz``: ``feat`` (M, D) v1 features of all post-N2 windows,
 ``rec`` (M,) index of the recording within the split, ``j`` (M,) position after
-the last pre-N2 window. Test recordings are never read beyond matching.
+the last pre-N2 window. With ``--raw <dir>`` also ``<dir>/post_raw_{split}.npz``:
+``win`` (M, 4, T) float16 microvolts, ``rec``, ``j`` (for training window
+encoders on Kaggle). Test recordings are never read beyond matching.
 
-    python muse/export_post_n2.py
+    python muse/export_post_n2.py [--raw <dir>]
 """
 
 import sys
@@ -28,6 +30,10 @@ BIDS = Path(__file__).resolve().parents[2] / "data/muse/Interaxon2026Muse/downlo
 
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--raw", type=Path)
+    args = ap.parse_args()
     mne.set_log_level("ERROR")
     m = meta()
     T, fs = int(m["n_times"]), float(m["sfreq"])
@@ -59,13 +65,16 @@ def main():
         if q == 0:
             continue
         W = post[:, :q * T].reshape(4, q, T).transpose(1, 0, 2)
-        out[split].append((i, window_features(W, fs)))
+        out[split].append((i, window_features(W, fs), W.astype(np.float16) if args.raw else None))
     print("matched recordings:", matched)
     for split, items in out.items():
-        feat = np.concatenate([f for _, f in items])
-        rec = np.concatenate([np.full(len(f), i) for i, f in items])
-        j = np.concatenate([np.arange(len(f)) for _, f in items])
+        feat = np.concatenate([f for _, f, _ in items])
+        rec = np.concatenate([np.full(len(f), i) for i, f, _ in items])
+        j = np.concatenate([np.arange(len(f)) for _, f, _ in items])
         np.savez(ARR / f"post_{split}.npz", feat=feat, rec=rec, j=j)
+        if args.raw:
+            args.raw.mkdir(parents=True, exist_ok=True)
+            np.savez(args.raw / f"post_raw_{split}.npz", win=np.concatenate([w for _, _, w in items]), rec=rec, j=j)
         print(split, "post-N2 windows", feat.shape, "recordings", len(items),
               "per rec median", int(np.median(np.bincount(rec)[np.bincount(rec) > 0])))
 

@@ -1,0 +1,18 @@
+{
+  "id": "gouravanirudh/sleep-onset-muse-reve-post",
+  "title": "sleep-onset-muse-reve-post",
+  "code_file": "train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "machine_shape": "NvidiaTeslaP100",
+  "dataset_sources": [
+    "gouravanirudh/sleep-onset-muse-windows", "gouravanirudh/sleep-onset-muse-post"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
