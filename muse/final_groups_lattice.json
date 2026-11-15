@@ -1,0 +1,4 @@
+[
+  ["lat", {"hidden": 128, "emb": 96, "head": "lattice"}],
+  ["lat_drop4", {"hidden": 128, "emb": 96, "head": "lattice", "drop": 0.4}]
+]

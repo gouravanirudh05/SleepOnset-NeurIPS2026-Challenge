@@ -36,6 +36,11 @@ EMB = None              # cfg "femb": {"enc": "reve"|"cbramod", "dim": n}: PCA o
                         # embeddings (muse/embed_frozen.py), appended after the stacked log-probs
 SIGS = None             # channel-subset features: indices into (TP9, AF7, AF8, TP10, AF7-AF8, TP9-TP10)
 KOUT = Path(__file__).resolve().parents[2] / "data/kaggle_out"
+EXT = Path(os.environ.get("SLEEP_EXT", Path(__file__).resolve().parents[2] / "data/external"))
+PRE = None              # cfg "pretrain": {"sets": ["boas", "hmc", "sedf"], "epochs": 10, "kinds": [0, 1],
+                        # "max_win": 720, "lr": ..., "ft_lr": ..., "joint": false}: sleep-onset episodes
+                        # from public sleep datasets (export_external.py); pretrain once per seed, then
+                        # fine-tune in every fold ("joint": add them to every fold's training set instead)
 
 
 def reve_sources():
@@ -173,6 +178,84 @@ def build():
             np.concatenate(rec_all), np.concatenate(r_all), test, train_seqs)
 
 
+def ext_features(name):
+    """Cached v1 features + episode metadata of one external set (``<name>_feat.npz``)."""
+    f = EXT / f"{name}_feat.npz"
+    if not f.exists():
+        from features import window_features
+        d = dict(np.load(EXT / f"{name}.npz"))
+        F = []
+        for o, n in zip(d["rec_off"], d["rec_n"]):
+            X = d["sig"][:, o:o + n * 640].astype(np.float32).reshape(4, n, 640).transpose(1, 0, 2)
+            with np.errstate(all="ignore"):
+                F.append(window_features(X, 128.0).astype(np.float32))
+        np.savez(f, feat=np.concatenate(F), **{k: d[k] for k in ("rec_n", "rec_kind", "rec_lat", "rec_dup",
+                                                                    "rec_subject", "y", "stage")})
+    return dict(np.load(f))
+
+
+def ext_seqs(pre, n_stack):
+    """External episodes as training sequences in the Muse feature layout. Features are standardised
+    per dataset (the devices differ in level, about 10x in power above theta); where TP10 is a copy of
+    TP9 (one mastoid-side derivation available) its features are set to 0, as for a dead channel;
+    stacked columns are 0 (no REVE outputs for these data)."""
+    import train_gru
+    out = []
+    for name in pre["sets"]:
+        e = ext_features(name)
+        F = e["feat"].astype(np.float64)
+        F[~np.isfinite(F)] = np.nan
+        dup_w = np.repeat(e["rec_dup"], e["rec_n"])
+        m3 = train_gru.CH_MASK[3][:F.shape[1]]          # features that depend on TP10
+        mu, sd = np.zeros(F.shape[1]), np.ones(F.shape[1])
+        for j in range(F.shape[1]):
+            col = F[~dup_w, j] if m3[j] and (~dup_w).any() else F[:, j]
+            col = col[np.isfinite(col)]
+            if len(col):
+                mu[j], sd[j] = col.mean(), col.std() + 1e-6
+        Z = np.nan_to_num((F - mu) / sd, nan=0.0).clip(-8, 8).astype(np.float32)
+        Z[dup_w[:, None] & m3[None, :]] = 0.0
+        off = np.r_[0, np.cumsum(e["rec_n"])[:-1]]
+        n_kept = 0
+        for o, n, kind, lat in zip(off, e["rec_n"], e["rec_kind"], e["rec_lat"]):
+            if kind not in pre.get("kinds", [0, 1]) or n > pre.get("max_win", 720):
+                continue
+            x = Z[o:o + n]
+            if n_stack:
+                x = np.concatenate([x, np.zeros((n, n_stack), np.float32)], 1)
+            if DEV:
+                x = np.concatenate([x, x - np.cumsum(x, 0) / np.arange(1, n + 1)[:, None]], 1).astype(np.float32)
+            kk = np.arange(n)
+            r = (float(lat) - 5.0 * (kk + 1)).astype(np.float64)
+            ww = window_weight(np.minimum(r, 600.0), np.full(n, n)).astype(np.float32)
+            out.append((x, kk, class_of(r), None, ww, r.astype(np.float32)))
+            n_kept += 1
+        print(f"external {name}: {n_kept} episodes", flush=True)
+    return out
+
+
+STRESS = [("TP9", 0.5), ("TP10", 0.5), ("TP10", 0.0)]      # (channel, dead from this fraction on)
+
+
+def corrupt(sq, ch, frac, zero_stack):
+    """A held-out sequence with channel ``ch`` dead from ``frac`` of the recording on, as
+    the streamed template sees it: that channel's features at their training mean (0),
+    deviation inputs recomputed from the masked features, and optionally the stacked
+    inputs hidden too. Stacked values are otherwise left clean (an optimistic bound: the
+    real encoder would see the dead channel)."""
+    import train_gru
+    D = train_gru.CH_MASK.shape[1]
+    x = sq[0].copy()
+    base = x[:, :D]
+    j0 = int(frac * len(x))
+    base[j0:, train_gru.CH_MASK[("TP9", "AF7", "AF8", "TP10").index(ch)]] = 0.0
+    if zero_stack and train_gru.N_STACK:
+        base[j0:, D - train_gru.N_STACK:] = 0.0
+    if DEV:
+        x = np.concatenate([base, base - np.cumsum(base, 0) / np.arange(1, len(base) + 1)[:, None]], 1)
+    return (x.astype(np.float32),) + tuple(sq[1:])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True)
@@ -184,7 +267,8 @@ def main():
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     cfg = json.loads(args.cfg)
-    global DEV, FEAT, POST, START, PGRID, SYNTH, REVE, SIGS, EMB
+    global DEV, FEAT, POST, START, PGRID, SYNTH, REVE, SIGS, EMB, PRE
+    PRE = cfg.pop("pretrain", None)
     SIGS = cfg.pop("sigs", None)
     SYNTH = int(cfg.pop("synth", 0))
     REVE = cfg.pop("reve", False)
@@ -208,12 +292,38 @@ def main():
             return np.stack([start_features(d["sig"][:, o:o + 640], fs) for o in d["rec_off"]])
         st_tv = np.concatenate([starts("train"), starts("val")]); st_te = starts("test")
         grid_tv = np.array([abs(s_[5][-1]) < 1e-3 for s_ in seqs])
+    pre_states, ext = {}, []
+    cfg_ft = cfg
+    if PRE:
+        import train_gru as _tg0
+        assert FEAT == "v1" and not (SIGS or EMB or START or PGRID or SYNTH), "pretrain: v1 layout only"
+        ext = ext_seqs(PRE, _tg0.N_STACK)
+        if not PRE.get("joint"):
+            cfg_pre = dict(cfg, **({"lr": PRE["lr"]} if "lr" in PRE else {}))
+            cfg_ft = dict(cfg, **({"lr": PRE["ft_lr"]} if "ft_lr" in PRE else {}))
+            if PRE.get("target") == "near":
+                # timing-free pretraining: only "N2 within 30 / 60 / 90 / 150 / 300 s" heads, elapsed
+                # time jittered; fine-tuning keeps the encoder and fits a fresh head
+                cfg_pre.update(aux_bins=1.0, aux_thr=[30, 60, 90, 150, 300], aux_only=True, k_shift=200)
+                cfg_ft["reinit_head"] = True
+            for seed in args.seeds:
+                t1 = time.time()
+                pre_states[seed] = train_one(9000 + seed, ext, None, int(PRE.get("epochs", 10)),
+                                             None, [], cfg_pre).state_dict()
+                print(f"  pretrained seed {seed} on {len(ext)} episodes ({time.time() - t1:.0f}s)", flush=True)
     from mlib import CELL_VALUES, N_CELLS
     width = N_CELLS if lat else K
     if lat:
         values = CELL_VALUES
     oof = np.zeros((len(y), width), np.float32)
     pt = np.zeros((len(yt), width), np.float32)
+    stress = os.environ.get("SLEEP_STRESS") == "1"
+    policies = (False, True) if REVE else (False,)
+    oof_s = {(c, f_, z): np.zeros_like(oof) for c, f_ in STRESS for z in policies} if stress else {}
+    import train_gru as _tg
+    aux = bool(cfg.get("aux_bins"))
+    oof_a = np.zeros((len(y), len(_tg.AUX_THR)), np.float32) if aux else None
+    pt_a = np.zeros((len(yt), len(_tg.AUX_THR)), np.float32) if aux else None
     t0 = time.time()
     # SLEEP_FOLDS=record: folds over recordings, participants shared (like the warm-up test set)
     folds = (KFold(5, shuffle=True, random_state=0).split(np.zeros(len(seqs))) if os.environ.get("SLEEP_FOLDS") == "record"
@@ -244,6 +354,8 @@ def main():
         trs = [train_seqs[i] for i in tr]
         tr_set = set(tr.tolist())
         trs += [sq for sq, src, stf in build.synth if src in tr_set]
+        if PRE and PRE.get("joint"):
+            trs += ext
         pg_te = pg_test = None
         if gated:                                   # P(on-grid) from the recording start
             mu_s, sd_s = st_tv[tr].mean(0), st_tv[tr].std(0) + 1e-6
@@ -251,9 +363,14 @@ def main():
             pg_te = clf.predict_proba((st_tv[te] - mu_s) / sd_s)[:, 1]
             pg_test = clf.predict_proba((st_te - mu_s) / sd_s)[:, 1]
         for seed in args.seeds:
-            m = train_one(100 * f + seed, trs, None, args.epochs, values, [], cfg)
+            m = train_one(100 * f + seed, trs, None, args.epochs, values, [], cfg_ft, init=pre_states.get(seed))
             oof += posterior(m, [seqs[i] for i in te], len(y), lat, pg_te) / len(args.seeds)
             pt += posterior(m, tseqs, len(yt), lat, pg_test) / (5 * len(args.seeds))
+            if aux:
+                oof_a += _tg.aux_posterior(m, [seqs[i] for i in te], len(y)) / len(args.seeds)
+                pt_a += _tg.aux_posterior(m, tseqs, len(yt)) / (5 * len(args.seeds))
+            for (c, f_, z), acc in oof_s.items():
+                acc += posterior(m, [corrupt(seqs[i], c, f_, z) for i in te], len(y), lat, pg_te) / len(args.seeds)
     pw = 1.0 - cfg.get("alpha", 0.0)
     w_oof, b_oof, _ = score(y, decode(oof, k, values, power=pw), rec)
     w_te, b_te, _ = score(yt, decode(pt, kt, values, power=pw), rect)
@@ -262,6 +379,20 @@ def main():
     np.save(args.out / f"test_{args.name}.npy", pt.astype(np.float32))
     res = {"name": args.name, "cfg": cfg, "epochs": args.epochs, "seeds": args.seeds,
            "oof_wbmae": w_oof, "test_wbmae": w_te, "oof_bmae": b_oof, "sec": time.time() - t0}
+    if os.environ.get("SLEEP_FOLDS") == "record":
+        res["folds"] = "record"
+    if PRE:
+        res["pretrain"] = PRE
+    if aux:
+        np.save(args.out / f"auxoof_{args.name}.npy", oof_a)
+        np.save(args.out / f"auxtest_{args.name}.npy", pt_a)
+    if oof_s:
+        res["stress"] = {}
+        for (c, f_, z), acc in oof_s.items():
+            tag = f"{c}@{f_:.1f}{'_stack0' if z else ''}"
+            res["stress"][tag] = score(y, decode(acc, k, values, power=pw), rec)[0]
+            np.save(args.out / f"oof_{args.name}_{tag}.npy", acc.astype(np.float32))
+        print("  stress:", {t: round(v, 2) for t, v in res["stress"].items()}, flush=True)
     with open(args.out / "cv_results.jsonl", "a") as fh:
         fh.write(json.dumps(res) + "\n")
     print(f"{args.name:14s} OOF W-bMAE {w_oof:6.2f} | test {w_te:6.2f} | {time.time()-t0:.0f}s", flush=True)

@@ -1,0 +1,7 @@
+[
+  ["base", {"hidden": 128, "emb": 96}],
+  ["dev", {"hidden": 128, "emb": 96, "dev": true}],
+  ["post", {"hidden": 128, "emb": 96, "post": "extra"}],
+  ["drop4", {"hidden": 128, "emb": 96, "drop": 0.4}],
+  ["l2", {"hidden": 128, "emb": 96, "layers": 2}]
+]

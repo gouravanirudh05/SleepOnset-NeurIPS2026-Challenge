@@ -42,6 +42,9 @@ def main():
     ap.add_argument("--group", action="append", required=True, type=Path)
     ap.add_argument("--reve", type=Path)
     ap.add_argument("--trim", type=Path)
+    ap.add_argument("--bank", type=Path, default=BANK, help="REVE electrode positions JSON")
+    ap.add_argument("--stack-off-dead", action="store_true",
+                    help="hide the stacked REVE inputs of every REVE group while a channel is dead")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -61,9 +64,11 @@ def main():
         groups.append({k: g[k] for k in ("cfg", "members", "edges", "mu", "sd")})
         print(f"{f.parent.name}/{f.stem}: {g['cfg']} seeds={len(g['members'])} inputs={len(g['mu'])}")
     ck = {"groups": groups, "phase": True}
+    if args.stack_off_dead:
+        ck["stack_off_dead"] = True
     if reve_norm is not None:
         state = torch.load(args.reve / "reve_full.pt", map_location="cpu", weights_only=True)
-        bank = json.loads(BANK.read_text())
+        bank = json.loads(args.bank.read_text())
         ck["reve"] = {"state": merge_lora(state), "n_classes": 21,
                       "pos": torch.tensor([bank[c] for c in ("TP9", "AF7", "AF8", "TP10")], dtype=torch.float32),
                       "mu": torch.as_tensor(reve_norm[0]), "sd": torch.as_tensor(reve_norm[1])}

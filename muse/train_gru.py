@@ -181,6 +181,7 @@ def batchify(seqs, ids):
 
 CH_MASK = None          # (4, d) bool from features.channel_masks, set by the caller
 N_STACK = 0             # stacked log-prob columns at the end of the feature layout, set by the caller
+AUX_THR = (40.0, 90.0, 300.0, 600.0)   # boundary heads (cfg "aux_bins": loss weight): the W-bMAE bin edges
 
 
 def mirror_perm(d):
@@ -193,12 +194,17 @@ def mirror_perm(d):
     return torch.as_tensor(perm)
 
 
-def augment(x, gen, noise=0.1, p_drop=0.15, p_stack=0.0, p_feat=0.0, p_mirror=0.0):
+def augment(x, gen, noise=0.1, p_drop=0.15, p_stack=0.0, p_feat=0.0, p_mirror=0.0,
+            p_mid=0.0, stack_on_loss=False, lens=None):
     """Feature noise + simulated loss of one Muse channel: every feature that
     depends on it is set to its training mean (0 after standardisation).
     p_stack: share of sequences whose stacked log-prob inputs are hidden (set to 0);
     p_feat: share whose hand-made features are hidden instead (never both);
-    p_mirror: share whose hand-made features are mirrored left/right."""
+    p_mirror: share whose hand-made features are mirrored left/right;
+    p_mid: share of channel losses that start at a uniformly random window of the
+    recording (``lens``: true lengths) instead of its first;
+    stack_on_loss: also hide the stacked inputs over the lost span (the stacked
+    encoder sees all channels, so its output is unreliable once one is dead)."""
     x = x + noise * torch.randn(x.shape, generator=gen)
     B = x.shape[0]
     if p_mirror > 0:
@@ -223,9 +229,21 @@ def augment(x, gen, noise=0.1, p_drop=0.15, p_stack=0.0, p_feat=0.0, p_mirror=0.
         reps = x.shape[-1] // mask.shape[1]           # deviation inputs repeat the layout
         mask = mask.repeat(1, reps)
         ch = torch.randint(0, 4, (B,), generator=gen)
+        if p_mid > 0:                                  # no extra draws otherwise: old configs reproduce
+            mid = torch.rand(B, generator=gen) < p_mid
+            frac = torch.rand(B, generator=gen)
+        else:
+            mid = torch.zeros(B, dtype=torch.bool)
+            frac = torch.zeros(B)
         x = x.clone()
+        if stack_on_loss and N_STACK:
+            d = CH_MASK.shape[1]
+            scols = torch.cat([torch.arange(r * d + d - N_STACK, (r + 1) * d) for r in range(reps)])
         for b in torch.nonzero(drop).flatten().tolist():
-            x[b, :, mask[int(ch[b])]] = 0.0
+            j0 = int(frac[b] * int(lens[b])) if (mid[b] and lens is not None) else 0
+            x[b, j0:, mask[int(ch[b])]] = 0.0
+            if stack_on_loss and N_STACK:
+                x[b, j0:, scols] = 0.0
     return x
 
 
@@ -239,6 +257,8 @@ def posterior(model, seqs, n_total, lattice=False, p_grid=None):
     for j, s in enumerate(seqs):
         kk = torch.from_numpy(s[1])[None]
         logits, _ = model(torch.from_numpy(s[0])[None], kk)
+        if getattr(model, "n_aux", 0):
+            logits = logits[..., :-model.n_aux]
         if p_grid is not None:
             Pl, Pc = lattice_parts(logits, kk, spread)
             P[s[3]] = (p_grid[j] * Pl + (1 - p_grid[j]) * Pc)[0].numpy()
@@ -251,6 +271,17 @@ def posterior(model, seqs, n_total, lattice=False, p_grid=None):
     return P
 
 
+@torch.no_grad()
+def aux_posterior(model, seqs, n_total):
+    """(n, len(AUX_THR)) P(remaining < thr) from the boundary heads (``aux_bins`` configs)."""
+    model.eval()
+    A = np.zeros((n_total, model.n_aux), np.float32)
+    for s in seqs:
+        logits, _ = model(torch.from_numpy(s[0])[None], torch.from_numpy(s[1])[None])
+        A[s[3]] = torch.sigmoid(logits[0, :, -model.n_aux:]).numpy()
+    return A
+
+
 def soft_targets(c, smooth):
     """Ordinal label smoothing: mass on neighbouring classes decays geometrically."""
     valid = c >= 0
@@ -261,7 +292,8 @@ def soft_targets(c, smooth):
     return q, valid
 
 
-def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
+def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None, init=None):
+    """``init``: a state dict to start from (pretrained weights), else a fresh model."""
     cfg = cfg or {}
     torch.manual_seed(seed)
     gen = torch.Generator().manual_seed(seed)
@@ -269,9 +301,17 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
     if cfg.get("head") in ("lattice", "gated"):
         n_out = 1 + M_LAT + K
         spread = cont_spread()
+    thr = tuple(cfg.get("aux_thr", AUX_THR))
+    n_aux = len(thr) if cfg.get("aux_bins") else 0          # extra "remaining < thr" logits
     arch = {"tf": SleepTF, "tcn": SleepTCN}.get(cfg.get("arch"), SleepGRU)
     model = arch(tr_seqs[0][0].shape[1], cfg.get("hidden", 96), cfg.get("emb", 64),
-                 cfg.get("drop", 0.25), cfg.get("layers", {SleepTF: 2, SleepTCN: 6}.get(arch, 1)), n_out)
+                 cfg.get("drop", 0.25), cfg.get("layers", {SleepTF: 2, SleepTCN: 6}.get(arch, 1)), n_out + n_aux)
+    model.n_aux = n_aux
+    if init is not None:                       # pretrained encoder; tensors that differ in shape
+        own = model.state_dict()               # (the head when the pretraining heads differ) stay fresh
+        model.load_state_dict({k_: v for k_, v in init.items()
+                               if k_ in own and v.shape == own[k_].shape
+                               and not (cfg.get("reinit_head") and k_.startswith("head."))}, strict=False)
     lr = cfg.get("lr", 2e-3)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=cfg.get("wd", 1e-2))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * int(np.ceil(len(tr_seqs) / 16)))
@@ -281,10 +321,17 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
         perm = torch.randperm(len(tr_seqs), generator=gen).tolist()
         for i in range(0, len(perm), 16):
             x, k, c, wt, rr = batchify(tr_seqs, perm[i:i + 16])
+            if cfg.get("k_shift"):             # pretraining: decouple elapsed time from the target
+                k = k + torch.randint(0, int(cfg["k_shift"]) + 1, (len(k), 1), generator=gen)
             logits, _ = model(augment(x, gen, cfg.get("noise", 0.1), cfg.get("p_drop", 0.15),
                                       cfg.get("stack_drop", 0.0), cfg.get("feat_drop", 0.0),
-                                      cfg.get("mirror", 0.0)), k)
-            if cfg.get("smooth", 0.0) > 0:
+                                      cfg.get("mirror", 0.0), cfg.get("p_mid", 0.0),
+                                      bool(cfg.get("stack_on_loss", False)), (c >= 0).sum(1)), k)
+            if n_aux:
+                aux, logits = logits[..., -n_aux:], logits[..., :-n_aux]
+            if cfg.get("aux_only"):            # pretraining on the boundary heads alone
+                loss = torch.zeros(())
+            elif cfg.get("smooth", 0.0) > 0:
                 q, valid = soft_targets(c, cfg["smooth"])
                 ll = -(q * F.log_softmax(logits, -1)).sum(-1)
                 loss = ll[valid].mean()
@@ -317,6 +364,11 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
             else:
                 loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), c.reshape(-1),
                                        ignore_index=-100)
+            if n_aux:                  # boundary heads: BCE on "remaining < 40 / 90 / 300 / 600 s"
+                valid = c >= 0
+                tgt = (rr[..., None] < torch.as_tensor(thr)).float()
+                bce = F.binary_cross_entropy_with_logits(aux, tgt, reduction="none").mean(-1)
+                loss = loss + float(cfg["aux_bins"]) * bce[valid].mean()
             opt.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)

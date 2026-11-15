@@ -356,6 +356,8 @@ class StreamModel:
                 v = (v - g["mu"]) / g["sd"]
                 for c in np.flatnonzero(dead[i]):                # dead channel -> training mean
                     v[:len(self.masks[c])][self.masks[c]] = 0.0
+                if g["stack0"] and dead[i].any():                # REVE saw the dead channel: hide it
+                    v[len(self.masks[0]):] = 0.0
                 v = np.nan_to_num(v, nan=0.0, posinf=0.0, neginf=0.0)
                 self.sums[gi] += v
                 if g["dev"]:
@@ -413,6 +415,8 @@ class Solver(CompetSolver):
                 net.load_state_dict(sd, strict=True)
                 nets.append(net.to(dev_).eval())
             groups.append({"dev": dev, "nets": nets, "head": head, "K": K, "S": spread_matrix(edges),
-                           "mu": g["mu"].numpy(), "sd": g["sd"].numpy(), "reve": bool(cfg.get("reve", False))})
+                           "mu": g["mu"].numpy(), "sd": g["sd"].numpy(), "reve": bool(cfg.get("reve", False)),
+                           "stack0": bool(cfg.get("reve", False)) and (bool(cfg.get("stack_on_loss", False))
+                                                                       or bool(ck.get("stack_off_dead", False)))})
         trim = {k_: v.numpy().astype(np.float64) for k_, v in ck["trim"].items()} if "trim" in ck else None
         return StreamModel(groups, reve, float(meta["sfreq"]), order, dev_, trim)

@@ -4,7 +4,8 @@
    2:1 with the saved train-only CNN probabilities, scored on val/test.
 2. Final fit on train+val (62 subjects): LogReg + CNN (fixed epoch budget
    chosen on val), scored on the held-out test split.
-3. Writes ``<out>/model.npz`` (numpy arrays) and ``<out>/cnn.pt``.
+3. Writes ``<out>/model.npz`` (numpy arrays) and ``<out>/cnn.pt``; ship them
+   with ``spec_cnn_submission_template.py`` as ``submission.py``.
 
     python train_final.py --out ../submissions/spec_cnn
 """

@@ -1,0 +1,21 @@
+{
+  "id": "subhashh/sleep-onset-muse-r6bg1",
+  "title": "sleep-onset-muse-r6bg1",
+  "code_file": "train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "false",
+  "enable_tpu": "false",
+  "enable_internet": "false",
+  "dataset_sources": [
+    "subhashh/sleep-onset-muse-windows",
+    "subhashh/sleep-onset-muse-code",
+    "subhashh/sleep-onset-external"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [
+    "subhashh/sleep-onset-muse-reve"
+  ],
+  "model_sources": []
+}

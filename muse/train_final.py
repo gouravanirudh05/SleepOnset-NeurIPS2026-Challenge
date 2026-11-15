@@ -4,6 +4,7 @@ Each group is one configuration (as in ``cv_gru.py``) trained with several
 seeds; ``package_ens.py`` turns the run into a submission.
 
     python muse/train_final.py --out <dir> --groups '[["h128", {"hidden": 128, "emb": 96}], ...]' --seeds 0 1 2 3
+    python muse/train_final.py --out <dir> --groups muse/final_groups_class.json   # SLEEP_CLASSES=fine SLEEP_PHASE=1
 """
 
 import argparse
@@ -32,7 +33,9 @@ def main():
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     args.out.mkdir(parents=True, exist_ok=True)
-    groups = json.loads(args.groups)
+    # inline JSON or a JSON file (e.g. muse/final_groups_class.json)
+    groups = json.loads(Path(args.groups).read_text() if args.groups.endswith(".json")
+                        else args.groups)
     summary, Pt_all = [], []
     for name, cfg in groups:
         cfg = dict(cfg)
