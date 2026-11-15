@@ -16,6 +16,13 @@ This repo is a standalone copy of `tracks/sleep_onset` from the
 (local copy in `../2026-competition-main-Reference`). The repo root **is** the
 Benchopt benchmark, so every `benchopt` command takes `.` as the benchmark path.
 
+**The warm-up has since switched to the Muse data (4 ch, 128 Hz, streamed).**
+See [`summary.md`](summary.md) for the current status and all approaches
+tried, [`OVERVIEW.md`](OVERVIEW.md) for the full write-up, and
+[`SUBMISSIONS.md`](SUBMISSIONS.md) for the sealed-phase upload plan (ZIPs are
+attached to the `sealed-submissions` GitHub release; `submissions/` is
+git-ignored).
+
 ## Layout
 
 ```text
