@@ -33,6 +33,8 @@ def main():
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--raw", type=Path)
+    ap.add_argument("--splits", nargs="+", default=["train", "val"],
+                    help="splits to export; 'test' only for the 540-recording final (train_final --with-test)")
     args = ap.parse_args()
     mne.set_log_level("ERROR")
     m = meta()
@@ -44,7 +46,7 @@ def main():
             keys.append((split, i, int(d["rec_n"][i])))
             snip.append(d["sig"][:, o:o + 32].astype(np.float64).ravel())
     snip = np.array(snip)
-    out = {"train": [], "val": []}
+    out = {s: [] for s in args.splits}
     matched = 0
     for vhdr in sorted(BIDS.glob("sub-*/ses-*/eeg/*_eeg.vhdr")):
         ent = vhdr.name.split("_")
@@ -58,7 +60,7 @@ def main():
             continue
         split, i, n = keys[int(dist.argmin())]
         matched += 1
-        if split == "test":
+        if split not in out:
             continue
         post = x[:, n * T:]
         q = post.shape[1] // T

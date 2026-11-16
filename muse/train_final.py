@@ -4,6 +4,11 @@ Each group is one configuration (as in ``cv_gru.py``) trained with several
 seeds; ``package_ens.py`` turns the run into a submission.
 
     python muse/train_final.py --out <dir> --groups '[["h128", {"hidden": 128, "emb": 96}], ...]' --seeds 0 1 2 3
+
+``--with-test`` also trains on the 40 test recordings (540 in all), for the
+sealed final only: the printed test scores are then in-sample. Input
+normalisation stays fitted on train+val, so the shipped inference path is
+unchanged.
 """
 
 import argparse
@@ -29,6 +34,8 @@ def main():
     ap.add_argument("--epochs", type=int, default=15)
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--with-test", action="store_true",
+                    help="also train on the 40 test recordings (test scores become in-sample)")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -41,7 +48,9 @@ def main():
         cv_gru.POST = cfg.get("post")
         cv_gru.REVE = cfg.get("reve", False)
         cv_gru.SIGS = cfg.get("sigs")
+        cv_gru.WITH_TEST = args.with_test
         seqs, subj, y, k, rec, r, (yt, kt, rect, tseqs), train_seqs = cv_gru.build()
+        print(f"{name}: {len(train_seqs)} training recordings", flush=True)
         mu, sd = cv_gru.build.norm
         extra = {"mu": torch.as_tensor(mu), "sd": torch.as_tensor(sd)}
         if cv_gru.REVE:

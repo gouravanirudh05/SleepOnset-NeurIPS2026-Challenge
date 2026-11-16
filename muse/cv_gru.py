@@ -35,7 +35,9 @@ REVE = False            # append stacked per-window log-probabilities (out-of-fo
 EMB = None              # cfg "femb": {"enc": "reve"|"cbramod", "dim": n}: PCA of frozen pretrained-encoder
                         # embeddings (muse/embed_frozen.py), appended after the stacked log-probs
 SIGS = None             # channel-subset features: indices into (TP9, AF7, AF8, TP10, AF7-AF8, TP9-TP10)
-KOUT = Path(__file__).resolve().parents[2] / "data/kaggle_out"
+WITH_TEST = False       # train_final --with-test: the test recordings (with their post-N2 windows
+                        # for POST configs, from post_test.npz) join the training sequences
+KOUT =Path(__file__).resolve().parents[2] / "data/kaggle_out"
 
 
 def reve_sources():
@@ -157,7 +159,8 @@ def build():
     train_seqs = []
     test = None
     off = 0
-    post = ({s: dict(np.load(ARR / f"post_{s}.npz")) for s in ("train", "val")} if POST else None)
+    post = ({s: dict(np.load(ARR / f"post_{s}.npz"))
+             for s in ("train", "val") + (("test",) if WITH_TEST else ())} if POST else None)
     for s in ("train", "val", "test"):
         d = parts[s]
         rec, k, N, r = structure(d)
@@ -175,7 +178,7 @@ def build():
             ww = window_weight(d["y"][idx].astype(float), N[idx]).astype(np.float32)
             ss.append((x, k[idx], class_of(r[idx]), idx + (off if s != "test" else 0), ww,
                        r[idx].astype(np.float32)))
-            if POST and s != "test":
+            if POST and (s != "test" or WITH_TEST):
                 pf = post[s]
                 xp = ((pf["feat"][pf["rec"] == i] - mu) / sd).astype(np.float32)
                 if START:
@@ -188,7 +191,7 @@ def build():
                                    np.r_[class_of(r[idx]), np.full(len(xp), lab)], None,
                                    np.r_[ww, np.full(len(xp), ww[-1], np.float32)],
                                    np.r_[r[idx], np.zeros(len(xp))].astype(np.float32)))
-            elif s != "test":
+            elif s != "test" or WITH_TEST:
                 train_seqs.append(ss[-1])
         if s == "test":
             test = (d["y"].astype(float), k, rec, ss)
