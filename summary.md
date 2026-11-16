@@ -4,12 +4,39 @@ The task is to predict the seconds remaining until the first N2 sleep epoch
 (capped at 600 s) from 5-s EEG windows. Lower is better for every score in
 this file.
 
-**Status (2026-10-15).** The warm-up leaderboard now scores the public Muse
-data. Our best builds:
+**Status (2026-11-03).** [`submissions/muse_sd17_g3_tv.zip`](submissions/muse_sd17_g3_tv.zip):
+sd11 + six pre-registered dev-family groups (`muse/README.md`, Round 9),
+**35.09 OOF** (best on held-out data), 36.29 on the leaderboard set.
+Recommended for the sealed phase; `muse_reve_g3_tv` (35.63) remains the
+lowest leaderboard-set replay.
+
+**Status (2026-11-01).** Gate v3 (`muse/README.md`, Round 7b) adds a further
+−0.11 OOF: [`submissions/muse_reve_g3_tv.zip`](submissions/muse_reve_g3_tv.zip)
+**35.63** on the leaderboard set (best), and
+[`submissions/muse_sd11_g3_tv.zip`](submissions/muse_sd11_g3_tv.zip) 36.33 on the
+leaderboard set / **35.29 OOF** (best on held-out data; recommended for the
+sealed phase).
+
+**Status (2026-10-31).** Trim detector v2 (device-start first-sample rule +
+more start features; `muse/README.md`, Round 7) improves every build by
+0.42 OOF, with the trained models unchanged:
+
+- [`submissions/muse_reve_g2_tv.zip`](submissions/muse_reve_g2_tv.zip):
+  **35.90** on the leaderboard set (local streamed replay; the same tool
+  reproduces the official 37.17 for `muse_reve_tv`), 35.95 OOF.
+- [`submissions/muse_sd_g2_tv.zip`](submissions/muse_sd_g2_tv.zip): 36.56
+  on the leaderboard set, **35.55 OOF** (best on held-out data).
+- [`submissions/muse_combo_g2_tv.zip`](submissions/muse_combo_g2_tv.zip):
+  36.14 on the leaderboard set, 35.73 OOF.
+- [`submissions/muse_sd11_g2_tv.zip`](submissions/muse_sd11_g2_tv.zip):
+  sd9 + two deviation/mirror groups, 36.63 on the leaderboard set,
+  **35.40 OOF** (best on held-out data; recommended for the sealed phase).
+
+Earlier status (2026-10-15):
 
 - [`submissions/muse_reve_tv.zip`](submissions/muse_reve_tv.zip):
   **37.17** on the leaderboard set (official replay), 36.37 on held-out
-  data. Recommended.
+  data.
 - [`submissions/muse_class_trim_tv.zip`](submissions/muse_class_trim_tv.zip):
   37.52 on the leaderboard (confirmed), 37.32 on held-out data.
 - [`submissions/muse_lattice_tv.zip`](submissions/muse_lattice_tv.zip):

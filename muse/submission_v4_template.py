@@ -269,15 +269,18 @@ def lattice_proba(logits, k, S_cont, p_grid=None):
     return pi * P + (1 - pi) * (cont @ S_cont)
 
 
-def trim_gate(proba, k, q_trim, lo, hi):
+def trim_gate(proba, k, q_trim, lo, hi, nratio=None):
     """Recordings whose start was trimmed (no device-start transient in the
     first window) all have 15-25 min before N2: mix in the posterior restricted
-    to those lengths, weighted by P(trimmed)."""
+    to those lengths, weighted by P(trimmed). nratio[N - 1] (optional) reweights
+    by the trimmed-recording length prior over the training prior."""
     if q_trim <= 0:
         return proba
     Ntot = k + 1 + np.round(CELL_VALUES / WIN_S)
     ok = (Ntot >= lo) & (Ntot <= hi)
     r = proba * ok
+    if nratio is not None:
+        r = r * nratio[np.clip(Ntot.astype(int), 1, len(nratio)) - 1]
     if r.sum() <= 0:
         return proba
     return (1 - q_trim) * proba + q_trim * r / r.sum() * proba.sum()
@@ -327,11 +330,16 @@ class StreamModel:
         """P(trimmed start) of this recording from its first window (raw uV)."""
         if self.trim is None:
             return
-        st = start_features(x, self.sfreq)
-        dead = (np.isnan(x).mean(-1) > 0.5) | (np.nan_to_num(x).std(-1) < DEAD_UV)
         t = self.trim
+        v2 = "v2" in t                                 # detector v2: device-start rule + 32 features
+        st = (start_features_v2 if v2 else start_features)(x, self.sfreq)
+        dead = (np.isnan(x).mean(-1) > 0.5) | (np.nan_to_num(x).std(-1) < DEAD_UV)
+        if v2 and device_start(x, dead):               # fresh device start: not trimmed
+            self.q_trim = 0.0
+            return
         for c in np.flatnonzero(dead):                 # dead channel: neutral (training mean)
-            st[[c, 4 + c, 8 + c, 12 + c]] = t["mu"][[c, 4 + c, 8 + c, 12 + c]]
+            cols = np.arange(c, len(st), 4)
+            st[cols] = t["mu"][cols]
         z = ((st - t["mu"]) / t["sd"]) @ t["coef"] + t["intercept"][0]
         self.q_trim = float(1.0 - 1.0 / (1.0 + np.exp(-z)))
 
@@ -374,7 +382,8 @@ class StreamModel:
                 p_all = p_all + p / len(g["nets"])
             p_all = p_all / len(self.groups)
             if self.trim is not None:
-                p_all = trim_gate(p_all, self.k, self.q_trim, self.trim["lo"], self.trim["hi"])
+                p_all = trim_gate(p_all, self.k, self.q_trim, self.trim["lo"], self.trim["hi"],
+                                  self.trim.get("nratio"))
             out.append(decode(p_all, self.k, CELL_VALUES))
             self.k += 1
         return np.clip(np.array(out, dtype=np.float32), 0.0, 600.0)

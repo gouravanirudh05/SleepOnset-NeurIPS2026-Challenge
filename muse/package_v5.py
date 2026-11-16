@@ -33,6 +33,11 @@ def stack_sources(cfg):
     return ["muse_reve/reve"] if r is True else list(r or [])
 
 
+def n_classes_of(src):
+    sub, prefix = src.split("/")
+    return int(np.load(KOUT / sub / f"{prefix}_oof_tv.npy", mmap_mode="r").shape[1])
+
+
 def load_source(src, mu, sd):
     sub, prefix = src.split("/")
     d = KOUT / sub
@@ -47,7 +52,11 @@ def load_source(src, mu, sd):
     else:
         state = torch.load(d / f"{prefix}_full.pt", map_location="cpu", weights_only=True)
         s = {"kind": "win", "L": 1, "state": merge_lora(state), "pos": pos}
-    s.update(n_classes=N_CLASSES, mu=torch.as_tensor(mu), sd=torch.as_tensor(sd))
+        meta_f = d / f"{prefix}_meta.json"
+        meta = json.loads(meta_f.read_text()) if meta_f.exists() else {}
+        if int(meta.get("embed_dim", 512)) != 512:            # REVE-large
+            s["arch"] = {"embed_dim": int(meta["embed_dim"]), "heads": 19, "freqs": 5}
+    s.update(n_classes=len(mu), mu=torch.as_tensor(mu), sd=torch.as_tensor(sd))
     return s
 
 
@@ -70,9 +79,11 @@ def main():
         srcs = stack_sources(g["cfg"])
         if srcs:
             rmu, rsd = g["reve_mu"].numpy(), g["reve_sd"].numpy()
-            assert len(rmu) == N_CLASSES * len(srcs)
+            widths = [n_classes_of(src) for src in srcs]
+            assert len(rmu) == sum(widths)
+            starts = np.r_[0, np.cumsum(widths)]
             for j, src in enumerate(srcs):
-                part = (rmu[j * N_CLASSES:(j + 1) * N_CLASSES], rsd[j * N_CLASSES:(j + 1) * N_CLASSES])
+                part = (rmu[starts[j]:starts[j + 1]], rsd[starts[j]:starts[j + 1]])
                 assert src not in norms or np.allclose(norms[src][0], part[0]), f"{src} norms differ"
                 norms[src] = part
         groups.append({k: g[k] for k in ("cfg", "members", "edges", "mu", "sd")})

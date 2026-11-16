@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "experiments"))
 EDGES_FINE = np.r_[np.arange(0, 121, 5), [140, 160, 180, 200, 225, 250, 275, 300, 350, 400, 450,
                                           500, 550, 600, 700, 800, 900, 1050, 1200, 1400, 1801]]
-BANK = Path.home() / "mne_data/reve_positions.json"
+BANK = HERE.parents[1] / "data/reve_positions.json"       # REVE electrode position bank (copy of brain-bzh/reve-positions)
 
 
 def merge_lora(state, scale=32 / 16):

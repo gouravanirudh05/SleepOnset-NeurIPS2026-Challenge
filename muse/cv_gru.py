@@ -42,6 +42,39 @@ def reve_sources():
     return ["muse_reve/reve"] if REVE is True else list(REVE)
 
 
+def dev_modes():
+    """cfg "dev": true = running mean; or "+"-joined modes, e.g. "cum+base" or "cum+ema6"."""
+    return ["cum"] if DEV is True else str(DEV).split("+")
+
+
+def dev_reference(x, mode):
+    """Causal per-recording reference of the (L, D) standardized inputs:
+    cum = running mean; base = mean of the first 12 windows (1 min, running mean before);
+    ema<h> = exponential moving average with a half-life of h windows."""
+    cum = np.cumsum(x, 0) / np.arange(1, len(x) + 1)[:, None]
+    if mode == "cum":
+        return cum
+    if mode == "base":
+        return cum[np.minimum(np.arange(len(x)), 11)]
+    if mode in ("ep", "pep"):    # 30-s scoring epochs from the recording start: windows 6e .. 6e + 5
+        n = np.arange(len(x))
+        c0 = np.vstack([np.zeros((1, x.shape[1])), np.cumsum(x, 0)])          # c0[i] = sum of x[:i]
+        start = 6 * (n // 6)
+        if mode == "ep":                                                     # current epoch so far
+            return (c0[n + 1] - c0[start]) / (n + 1 - start)[:, None]
+        prev = np.maximum(start - 6, 0)                                      # previous complete epoch
+        out = (c0[start] - c0[prev]) / np.maximum(start - prev, 1)[:, None]
+        return np.where((start > 0)[:, None], out, cum)
+    if mode.startswith("ema"):
+        a = 0.5 ** (1.0 / float(mode[3:]))
+        out = np.empty_like(x)
+        out[0] = x[0]
+        for i in range(1, len(x)):
+            out[i] = a * out[i - 1] + (1 - a) * x[i]
+        return out
+    raise ValueError(mode)
+
+
 def make_synth(parts, mu, sd, seed=123):
     """Synthetic trimmed recordings: random crops of long on-grid train/val
     nights starting 15.2-24.9 min before N2 at an arbitrary sample offset
@@ -106,6 +139,8 @@ def build():
         feats = {s: np.concatenate([feats[s], pca.transform(E[s]).astype(np.float32)], 1) for s in feats}
     Ftv = np.concatenate([feats["train"], feats["val"]])
     mu, sd = Ftv.mean(0), Ftv.std(0) + 1e-6
+    if FEAT == "v1" and SIGS is None:          # gain augmentation acts on the v1 block only
+        train_gru.GAIN_SHIFT = train_gru.gain_shift((mu, sd), 210)
     if REVE or EMB:            # stacked columns use all channels: never dropped by channel augmentation
         train_gru.CH_MASK = np.concatenate([channel_masks(n_base), np.zeros((4, Ftv.shape[1] - n_base), bool)], 1)
         train_gru.N_STACK = Ftv.shape[1] - n_base
@@ -135,8 +170,8 @@ def build():
                 x = np.concatenate([x, np.tile((st[s][i] - st_mu) / st_sd, (len(x), 1))], 1).astype(np.float32)
             if PGRID:                    # placeholder column, filled per fold
                 x = np.concatenate([x, np.zeros((len(x), 1), np.float32)], 1)
-            if DEV:                                  # + deviation from the running mean
-                x = np.concatenate([x, x - np.cumsum(x, 0) / np.arange(1, len(x) + 1)[:, None]], 1).astype(np.float32)
+            if DEV:                                  # + deviations from causal per-recording references
+                x = np.concatenate([x] + [x - dev_reference(x, m) for m in dev_modes()], 1).astype(np.float32)
             ww = window_weight(d["y"][idx].astype(float), N[idx]).astype(np.float32)
             ss.append((x, k[idx], class_of(r[idx]), idx + (off if s != "test" else 0), ww,
                        r[idx].astype(np.float32)))
@@ -186,10 +221,11 @@ def main():
     cfg = json.loads(args.cfg)
     global DEV, FEAT, POST, START, PGRID, SYNTH, REVE, SIGS, EMB
     SIGS = cfg.pop("sigs", None)
+    frac = float(cfg.pop("frac", 1.0))    # learning curve: share of each training fold's participants used
     SYNTH = int(cfg.pop("synth", 0))
     REVE = cfg.pop("reve", False)
     EMB = cfg.pop("femb", None)
-    DEV = bool(cfg.pop("dev", False))
+    DEV = cfg.pop("dev", False)
     START = bool(cfg.pop("start", False))
     PGRID = bool(cfg.pop("pgrid", False))
     FEAT = cfg.pop("feat", "v1")
@@ -241,6 +277,10 @@ def main():
             rng_s = np.random.default_rng(f)
             for sq, src, stf in build.synth:
                 sq[0][:, -1] = real_trim[rng_s.integers(len(real_trim))]
+        if frac < 1:                                 # keep a random share of the fold's training participants
+            us_ = np.unique(np.asarray(subj)[tr])
+            keep = set(np.random.default_rng(f).permutation(us_)[:int(round(frac * len(us_)))])
+            tr = np.array([i for i in tr if subj[i] in keep])
         trs = [train_seqs[i] for i in tr]
         tr_set = set(tr.tolist())
         trs += [sq for sq, src, stf in build.synth if src in tr_set]

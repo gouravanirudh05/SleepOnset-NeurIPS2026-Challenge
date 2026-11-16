@@ -54,6 +54,7 @@ class SleepGRU(nn.Module):
         """x (B, L, D) standardized features, k (B, L) window index."""
         e = torch.cat([self.inp(x), self.time_feats(k)], -1)
         o, h = self.gru(e, h)
+        self.last_o = o                    # hidden states for the auxiliary next-window loss
         return self.head(torch.cat([o, e], -1)), h
 
 
@@ -181,6 +182,22 @@ def batchify(seqs, ids):
 
 CH_MASK = None          # (4, d) bool from features.channel_masks, set by the caller
 N_STACK = 0             # stacked log-prob columns at the end of the feature layout, set by the caller
+GAIN_SHIFT = None       # (4, d) standardized shift per unit log-gain of each channel, set by the caller
+
+
+def gain_shift(mu_sd, d):
+    """(4, d): change of each standardized v1 column per unit log-gain of each Muse channel.
+    Log band powers, log total and log HF move by 2 log g, log peak-to-peak by log g; ratios,
+    relative powers and shape features are gain-invariant. Derived signals (AF7-AF8,
+    TP9-TP10) take half of each member's gain."""
+    from features import N_PER_SIG
+    per = np.zeros(N_PER_SIG)
+    per[:10], per[24], per[25], per[33] = 2.0, 2.0, 2.0, 1.0
+    G = np.zeros((4, d))
+    for s_, chans in enumerate(((0,), (1,), (2,), (3,), (1, 2), (0, 3))):
+        for c in chans:
+            G[c, s_ * N_PER_SIG:(s_ + 1) * N_PER_SIG] += per / len(chans)
+    return (G / mu_sd[1][None, :d]).astype(np.float32)
 
 
 def mirror_perm(d):
@@ -193,14 +210,21 @@ def mirror_perm(d):
     return torch.as_tensor(perm)
 
 
-def augment(x, gen, noise=0.1, p_drop=0.15, p_stack=0.0, p_feat=0.0, p_mirror=0.0):
+def augment(x, gen, noise=0.1, p_drop=0.15, p_stack=0.0, p_feat=0.0, p_mirror=0.0, gain=0.0):
     """Feature noise + simulated loss of one Muse channel: every feature that
     depends on it is set to its training mean (0 after standardisation).
     p_stack: share of sequences whose stacked log-prob inputs are hidden (set to 0);
     p_feat: share whose hand-made features are hidden instead (never both);
-    p_mirror: share whose hand-made features are mirrored left/right."""
+    p_mirror: share whose hand-made features are mirrored left/right;
+    gain: sd of a per-sequence, per-channel log amplitude gain (first feature block only:
+    deviations from the recording's own running mean are unchanged by a constant gain)."""
     x = x + noise * torch.randn(x.shape, generator=gen)
     B = x.shape[0]
+    if gain > 0:
+        G = torch.as_tensor(GAIN_SHIFT)
+        lg = gain * torch.randn((B, 4), generator=gen)
+        x = x.clone()
+        x[..., :G.shape[1]] += (lg @ G)[:, None, :]
     if p_mirror > 0:
         d = CH_MASK.shape[1]
         perm = torch.cat([r * d + mirror_perm(d) for r in range(x.shape[-1] // d)])
@@ -272,6 +296,9 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
     arch = {"tf": SleepTF, "tcn": SleepTCN}.get(cfg.get("arch"), SleepGRU)
     model = arch(tr_seqs[0][0].shape[1], cfg.get("hidden", 96), cfg.get("emb", 64),
                  cfg.get("drop", 0.25), cfg.get("layers", {SleepTF: 2, SleepTCN: 6}.get(arch, 1)), n_out)
+    if cfg.get("aux", 0.0) > 0:    # self-supervised: predict the next window's (clean) base + stacked inputs
+        d_aux = CH_MASK.shape[1]
+        model.aux = nn.Linear(cfg.get("hidden", 96), d_aux)
     lr = cfg.get("lr", 2e-3)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=cfg.get("wd", 1e-2))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * int(np.ceil(len(tr_seqs) / 16)))
@@ -283,7 +310,7 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
             x, k, c, wt, rr = batchify(tr_seqs, perm[i:i + 16])
             logits, _ = model(augment(x, gen, cfg.get("noise", 0.1), cfg.get("p_drop", 0.15),
                                       cfg.get("stack_drop", 0.0), cfg.get("feat_drop", 0.0),
-                                      cfg.get("mirror", 0.0)), k)
+                                      cfg.get("mirror", 0.0), cfg.get("gain", 0.0)), k)
             if cfg.get("smooth", 0.0) > 0:
                 q, valid = soft_targets(c, cfg["smooth"])
                 ll = -(q * F.log_softmax(logits, -1)).sum(-1)
@@ -317,6 +344,10 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
             else:
                 loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), c.reshape(-1),
                                        ignore_index=-100)
+            if cfg.get("aux", 0.0) > 0:
+                nxt = c[:, 1:] >= 0
+                err = (model.aux(model.last_o[:, :-1]) - x[:, 1:, :d_aux]) ** 2
+                loss = loss + cfg["aux"] * err.mean(-1)[nxt].mean()
             opt.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)

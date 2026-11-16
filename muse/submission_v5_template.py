@@ -124,15 +124,18 @@ def lattice_proba(logits, k, S_cont, p_grid=None):
     return pi * P + (1 - pi) * (cont @ S_cont)
 
 
-def trim_gate(proba, k, q_trim, lo, hi):
+def trim_gate(proba, k, q_trim, lo, hi, nratio=None):
     """Recordings whose start was trimmed (no device-start transient in the
     first window) all have 15-25 min before N2: mix in the posterior restricted
-    to those lengths, weighted by P(trimmed)."""
+    to those lengths, weighted by P(trimmed). nratio[N - 1] (optional) reweights
+    by the trimmed-recording length prior over the training prior."""
     if q_trim <= 0:
         return proba
     Ntot = k + 1 + np.round(CELL_VALUES / WIN_S)
     ok = (Ntot >= lo) & (Ntot <= hi)
     r = proba * ok
+    if nratio is not None:
+        r = r * nratio[np.clip(Ntot.astype(int), 1, len(nratio)) - 1]
     if r.sum() <= 0:
         return proba
     return (1 - q_trim) * proba + q_trim * r / r.sum() * proba.sum()
@@ -175,12 +178,16 @@ class StreamModel:
         self.k = 0
         self.q_trim = 0.0
         self.sums = [np.zeros(len(g["mu"])) for g in self.groups]
+        self.esum = [np.zeros(len(g["mu"])) for g in self.groups]      # current 30-s epoch (from the start)
+        self.prev = [np.zeros(len(g["mu"])) for g in self.groups]      # previous complete epoch mean
         self.h = [[None] * len(g["nets"]) for g in self.groups]
         self.ctx = {n: [] for n in self.stack}
 
     def __deepcopy__(self, memo):
         new = copy.copy(self)
         new.sums = [s.copy() for s in self.sums]
+        new.esum = [s.copy() for s in self.esum]
+        new.prev = [s.copy() for s in self.prev]
         new.h = [[None if h is None else h.clone() for h in hs] for hs in self.h]
         new.ctx = {n: list(v) for n, v in self.ctx.items()}
         return new
@@ -189,11 +196,16 @@ class StreamModel:
         """P(trimmed start) of this recording from its first window (raw uV)."""
         if self.trim is None:
             return
-        st = start_features(x, self.sfreq)
-        dead = (np.isnan(x).mean(-1) > 0.5) | (np.nan_to_num(x).std(-1) < DEAD_UV)
         t = self.trim
+        v2 = "v2" in t                                 # detector v2: device-start rule + 32 features
+        st = (start_features_v2 if v2 else start_features)(x, self.sfreq)
+        dead = (np.isnan(x).mean(-1) > 0.5) | (np.nan_to_num(x).std(-1) < DEAD_UV)
+        if v2 and device_start(x, dead):               # fresh device start: not trimmed
+            self.q_trim = 0.0
+            return
         for c in np.flatnonzero(dead):                 # dead channel: neutral (training mean)
-            st[[c, 4 + c, 8 + c, 12 + c]] = t["mu"][[c, 4 + c, 8 + c, 12 + c]]
+            cols = np.arange(c, len(st), 4)
+            st[cols] = t["mu"][cols]
         z = ((st - t["mu"]) / t["sd"]) @ t["coef"] + t["intercept"][0]
         self.q_trim = float(1.0 - 1.0 / (1.0 + np.exp(-z)))
 
@@ -231,8 +243,16 @@ class StreamModel:
                     v[:len(self.masks[c])][self.masks[c]] = 0.0
                 v = np.nan_to_num(v, nan=0.0, posinf=0.0, neginf=0.0)
                 self.sums[gi] += v
-                if g["dev"]:
-                    v = np.concatenate([v, v - self.sums[gi] / (self.k + 1)])
+                if self.k % 6 == 0:                              # a new scoring epoch starts
+                    if self.k > 0:
+                        self.prev[gi] = self.esum[gi] / 6.0
+                    self.esum[gi] = np.zeros_like(v)
+                self.esum[gi] += v
+                if g["dev"]:                                     # deviations from causal references
+                    cum = self.sums[gi] / (self.k + 1)
+                    ref = {"cum": cum, "ep": self.esum[gi] / (self.k % 6 + 1),
+                           "pep": self.prev[gi] if self.k >= 6 else cum}
+                    v = np.concatenate([v] + [v - ref[m] for m in g["dev"]])
                 xt = torch.as_tensor(v[None, None], dtype=torch.float32, device=self.device)
                 kt = torch.full((1, 1), self.k, dtype=torch.long, device=self.device)
                 p = np.zeros(N_CELLS)
@@ -247,7 +267,8 @@ class StreamModel:
                 p_all = p_all + p / len(g["nets"])
             p_all = p_all / len(self.groups)
             if self.trim is not None:
-                p_all = trim_gate(p_all, self.k, self.q_trim, self.trim["lo"], self.trim["hi"])
+                p_all = trim_gate(p_all, self.k, self.q_trim, self.trim["lo"], self.trim["hi"],
+                                  self.trim.get("nratio"))
             out.append(decode(p_all, self.k, CELL_VALUES))
             self.k += 1
         return np.clip(np.array(out, dtype=np.float32), 0.0, 600.0)
@@ -267,7 +288,8 @@ class Solver(CompetSolver):
         stack = {}
         for name, s in ck.get("stack", {}).items():
             nc = int(s["n_classes"])
-            net = REVEWin(nc) if s["kind"] == "win" else CtxNet(s["enc"], nc)
+            arch = {k_: int(v) for k_, v in s.get("arch", {}).items()}
+            net = REVEWin(nc, **arch) if s["kind"] == "win" else CtxNet(s["enc"], nc)
             net.load_state_dict({k: v.float() for k, v in s["state"].items()}, strict=True)
             if "pos" in s:
                 (net.backbone if s["kind"] == "win" else net.enc.backbone).default_pos = s["pos"].float()
@@ -276,7 +298,8 @@ class Solver(CompetSolver):
         groups = []
         for g in ck["groups"]:
             cfg = g["cfg"]
-            dev = bool(cfg.get("dev", False))
+            dev = cfg.get("dev", False)                  # True = running mean, or "+"-joined modes
+            dev = [] if not dev else ["cum"] if dev is True else str(dev).split("+")
             edges = g["edges"].numpy().astype(np.float64)
             K = len(edges) - 1
             head = cfg.get("head", "class")
@@ -284,7 +307,7 @@ class Solver(CompetSolver):
             d = len(g["mu"])
             nets = []
             for sd in g["members"]:
-                net = SleepGRU(2 * d if dev else d, int(cfg.get("hidden", 96)), int(cfg.get("emb", 64)),
+                net = SleepGRU((1 + len(dev)) * d, int(cfg.get("hidden", 96)), int(cfg.get("emb", 64)),
                                float(cfg.get("drop", 0.25)), int(cfg.get("layers", 1)), n_out)
                 net.load_state_dict(sd, strict=True)
                 nets.append(net.to(dev_).eval())

@@ -232,3 +232,26 @@ def start_features(first, sfreq):
     return np.concatenate([np.log(np.abs(x[:, 0]) + 1e-3), np.log(np.abs(x[:, :n1].mean(-1)) + 1e-3),
                            np.log(x[:, :n1].std(-1) + 1e-3), np.sign(slope) * np.log1p(np.abs(slope))]
                           ).astype(np.float32)
+
+
+N_START_V2 = 32
+
+
+def start_features_v2(first, sfreq):
+    """start_features + per channel (column = 4 * j + channel, like start_features):
+    log |window mean| (DC offset), log |mean of the first 0.25 s - mean of 1-2 s|,
+    log max |x| over the first second, log |second-half mean - first-half mean|."""
+    x = np.nan_to_num(np.asarray(first, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    q, s1, h = max(1, int(round(0.25 * sfreq))), max(2, int(round(sfreq))), x.shape[-1] // 2
+    L = lambda v: np.log(np.abs(v) + 1e-3)
+    return np.concatenate([start_features(first, sfreq), L(x.mean(-1)),
+                           L(x[:, :q].mean(-1) - x[:, s1:2 * s1].mean(-1)), L(np.abs(x[:, :s1]).max(-1)),
+                           L(x[:, h:].mean(-1) - x[:, :h].mean(-1))]).astype(np.float32)
+
+
+def device_start(first, dead=None):
+    """A fresh device start: some live channel's first sample is ~0 uV (zero-initialised
+    acquisition filter). True for 337 of 463 on-grid and none of the 77 trimmed recordings."""
+    x0 = np.asarray(first, dtype=np.float64)[:, 0]
+    ok = np.isfinite(x0) if dead is None else np.isfinite(x0) & ~np.asarray(dead)
+    return bool(np.any(ok & (np.abs(np.nan_to_num(x0)) < 1e-3)))

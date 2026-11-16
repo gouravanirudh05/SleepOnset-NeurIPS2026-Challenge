@@ -36,7 +36,7 @@ def main():
     summary, Pt_all = [], []
     for name, cfg in groups:
         cfg = dict(cfg)
-        cv_gru.DEV = bool(cfg.get("dev", False))
+        cv_gru.DEV = cfg.get("dev", False)
         cv_gru.FEAT = cfg.get("feat", "v1")
         cv_gru.POST = cfg.get("post")
         cv_gru.REVE = cfg.get("reve", False)
@@ -69,7 +69,8 @@ def main():
             t = time.time()
             m = train_gru.train_one(seed + int(cfg.get("seed_offset", 0)), train_seqs, None,
                                     args.epochs, values, [], cfg)
-            states.append({k_: v.detach().cpu() for k_, v in m.state_dict().items()})
+            states.append({k_: v.detach().cpu() for k_, v in m.state_dict().items()
+                           if not k_.startswith("aux.")})          # training-only head
             Pt = Pt + train_gru.posterior(m, tseqs, len(yt), lat, pg_test) / len(args.seeds)
             print(f"  {name} seed {seed} ({time.time()-t:.0f}s)", flush=True)
         w = score(yt, decode(Pt, kt, CELL_VALUES if lat else values), rect)[0]

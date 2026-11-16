@@ -154,12 +154,12 @@ class REVEEncoder(nn.Module):
 class REVEWin(nn.Module):
     """REVE window classifier: z-scored 200-Hz window + channel log amplitude."""
 
-    def __init__(self, n_classes=21):
-        super().__init__()
-        self.backbone = REVEEncoder()
-        self.norm = nn.LayerNorm(512)
+    def __init__(self, n_classes=21, embed_dim=512, heads=8, freqs=4):
+        super().__init__()                      # REVE-large: embed_dim 1216, heads 19, freqs 5
+        self.backbone = REVEEncoder(embed_dim=embed_dim, heads=heads, freqs=freqs)
+        self.norm = nn.LayerNorm(embed_dim)
         self.amp = nn.Sequential(nn.Linear(4, 32), nn.GELU())
-        self.head = nn.Sequential(nn.Dropout(0.1), nn.Linear(512 + 32, n_classes))
+        self.head = nn.Sequential(nn.Dropout(0.1), nn.Linear(embed_dim + 32, n_classes))
 
     def forward(self, x):
         x = F.interpolate(x.float(), size=1000, mode="linear", align_corners=False)

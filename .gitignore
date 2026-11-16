@@ -232,3 +232,7 @@ __cache__/
 *.npz
 data/
 lightning_logs/
+
+# Best submission (Git LFS, see .gitattributes) and the small trim-gate parameter files
+!submissions/muse_sd17_g3_tv.zip
+!muse/gates/*.npz
