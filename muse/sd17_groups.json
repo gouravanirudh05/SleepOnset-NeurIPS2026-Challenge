@@ -1,0 +1,277 @@
+[
+ {
+  "name": "fp_reve_sd",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "reve_sd_s4",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "seed_offset": 4
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "reve_dev_sd",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "dev": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "reve_d4_sd",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "drop": 0.4,
+   "stack_drop": 0.5
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "lat_reve_sd",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "head": "lattice",
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3
+  },
+  "env": {
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 22
+ },
+ {
+  "name": "lat_reve_d4_sd",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "head": "lattice",
+   "reve": true,
+   "drop": 0.4,
+   "stack_drop": 0.5
+  },
+  "env": {
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 22
+ },
+ {
+  "name": "post",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "post": "extra"
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "l2",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "layers": 2
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "lat",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "head": "lattice"
+  },
+  "env": {
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 22
+ },
+ {
+  "name": "fp_reve_dev_sd_mir",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "dev": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "lat_reve_dev_sd_mir",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "head": "lattice",
+   "reve": true,
+   "dev": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5
+  },
+  "env": {
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 22
+ },
+ {
+  "name": "fp_rdsm_lr3",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": true,
+   "lr": 0.003,
+   "seed_offset": 10
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "fp_rdsm_aux03",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": true,
+   "aux": 0.3,
+   "seed_offset": 20
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "fp_rdsm_ep",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": "cum+ep",
+   "seed_offset": 30
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "fp_rdsm_lr4",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": true,
+   "lr": 0.004,
+   "seed_offset": 40
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "fp_rdsm_aux1",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": true,
+   "aux": 1.0,
+   "seed_offset": 50
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ },
+ {
+  "name": "fp_rdsm_pep",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": "cum+pep",
+   "seed_offset": 60
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46
+ }
+]
