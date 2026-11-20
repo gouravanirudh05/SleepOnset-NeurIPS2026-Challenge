@@ -13,7 +13,7 @@
 
     python muse/analysis/check_540.py [--run ../data/muse_runs/sd17_540] [--skip-replay] [--skip-ref]
 
-Writes <run>/report_540.md.
+Writes <run>/report_<n-rec>.md. Control: --n-rec 500 --run <500 run> --ref-preds <540 run>/replay_ref.npy
 """
 
 import argparse
@@ -36,7 +36,6 @@ from mlib import load, score  # noqa: E402
 RECIPE = json.loads((MUSE / "sd17_groups.json").read_text())
 REF_ZIP = REPO / "submissions/muse_sd17_g3_tv.zip"
 REF_LB = 36.29                                  # shipped build, streamed, leaderboard set
-NAME = "muse_sd17_g3_540"
 
 
 def maxdiff(a, b):
@@ -62,8 +61,13 @@ def main():
     ap.add_argument("--run", type=Path, default=REPO.parent / "data/muse_runs/sd17_540")
     ap.add_argument("--skip-replay", action="store_true")
     ap.add_argument("--skip-ref", action="store_true", help="replay only the new build")
+    ap.add_argument("--n-rec", type=int, default=540, choices=[500, 540],
+                    help="500: control run (run_sd17_540 --without-test), scored out-of-sample on the 40")
+    ap.add_argument("--name", default=None, help="package name (default muse_sd17_g3_<n-rec>)")
+    ap.add_argument("--ref-preds", type=Path, help="saved shipped-build replay to compare with (instead of replaying it)")
     args = ap.parse_args()
     run, rep, fails, checks = args.run, [], [], []
+    NAME = args.name or f"muse_sd17_g3_{args.n_rec}"
 
     def check(ok, msg):
         checks.append(f"- {'OK  ' if ok else 'FAIL'} {msg}")
@@ -75,8 +79,8 @@ def main():
     rsrc = ref["stack"]["muse_reve/reve"]
 
     # ---------------------------------------------------------------- 1. groups
-    rep += ["# 540-recording sd17 build", "", "## Groups", "",
-            "| # | group | seeds | min/seed | in-sample test | max |Δmu| vs shipped |",
+    rep += [f"# {args.n_rec}-recording sd17 build", "", "## Groups", "",
+            "| # | group | seeds | min/seed | test W-bMAE (40) | max |Δmu| vs shipped |",
             "|---|---|---|---|---|---|"]
     rows, files, notes = [], [], []
     for i, g in enumerate(RECIPE):
@@ -91,7 +95,7 @@ def main():
         logf = run / f"g{i:02d}_{g['name']}.log"
         log = logf.read_text() if logf.exists() else ""
         secs = [int(s) for s in re.findall(r"seed \d+ \((\d+)s\)", log)]
-        n540 = f"{g['name']}: 540 training recordings" in log
+        n540 = f"{g['name']}: {args.n_rec} training recordings" in log
         summ = json.loads((d / "summary.json").read_text())["groups"][0]["test_wbmae"]
         dmu = max(maxdiff(G["mu"], R["mu"]), maxdiff(G["sd"], R["sd"]))
         bad = []
@@ -110,7 +114,7 @@ def main():
         if "training recordings" not in log:   # g07/g08: trained with --with-test before the count line existed
             notes.append(f"- NOTE group {i:02d} {g['name']}: log predates the recording-count line (earlier --with-test run)")
         elif not n540:
-            bad.append("log does not show 540 training recordings")
+            bad.append(f"log does not show {args.n_rec} training recordings")
         check(not bad, f"group {i:02d} {g['name']}" + (": " + ", ".join(bad) if bad else ""))
         rows.append(f"| {i} | {g['name']} | {len(G['members'])} | "
                     f"{np.mean(secs) / 60 if secs else float('nan'):.1f} | {summ:.2f} | {dmu:.1e} |")
@@ -148,8 +152,9 @@ def main():
     # -------------------------------------------------------------- 3. replay
     if not args.skip_replay and zp.exists():
         new_dir = extract(zp, run / f"{NAME}_from_zip")
-        jobs = {"new": replay(new_dir, run / "replay_new.npy", 4 if not args.skip_ref else 8)}
-        if not args.skip_ref:
+        skip_ref = args.skip_ref or args.ref_preds is not None
+        jobs = {"new": replay(new_dir, run / "replay_new.npy", 8 if skip_ref else 4)}
+        if not skip_ref:
             jobs["ref"] = replay(ref_dir, run / "replay_ref.npy", 4)
         outs = {k: p.communicate()[0] for k, p in jobs.items()}
         res = {}
@@ -161,15 +166,21 @@ def main():
         rep += ["## Replay on the 40 leaderboard recordings", ""]
         if "new" in res:
             n, w, s = res["new"]
-            rep.append(f"- new build: W-bMAE **{w:.3f}** (in-sample), {s / n:.3f} s/window on this CPU "
+            kind = "in-sample" if args.n_rec == 540 else "OUT-OF-SAMPLE, comparable with the shipped build"
+            rep.append(f"- new build: W-bMAE **{w:.3f}** ({kind}), {s / n:.3f} s/window on this CPU "
                        f"({n} windows, {s / 60:.0f} min)")
-            check(w < REF_LB, f"in-sample score {w:.2f} below the shipped {REF_LB} (a broken build would not be)")
+            if args.n_rec == 540:
+                check(w < REF_LB, f"in-sample score {w:.2f} below the shipped {REF_LB} (a broken build would not be)")
+            else:
+                check(w - REF_LB < 0.2, f"this machine reproduces the shipped build: {w:.2f} vs {REF_LB} "
+                      f"(Δ {w - REF_LB:+.2f}; > +0.2 means this machine trains worse models)")
         if "ref" in res:
             n, w, s = res["ref"]
             rep.append(f"- shipped muse_sd17_g3_tv: W-bMAE {w:.3f}, {s / n:.3f} s/window (same run, same load)")
             check(abs(w - REF_LB) < 0.02, f"shipped build replays at {REF_LB} ({w:.3f})")
-        if len(res) == 2:
-            pn, pr = np.load(run / "replay_new.npy"), np.load(run / "replay_ref.npy")
+        ref_preds = args.ref_preds or run / "replay_ref.npy"
+        if "new" in res and ref_preds.exists():
+            pn, pr = np.load(run / "replay_new.npy"), np.load(ref_preds)
             d = load("test")
             recs = [np.full(int(n), i) for i, n in enumerate(d["rec_n"])]
             y = np.minimum(d["y"][:len(pn)], 600.0)
@@ -180,9 +191,9 @@ def main():
                     f"corr {np.corrcoef(pn, pr)[0, 1]:.3f}, same metric bin {same_bin:.1%}",
                     f"- per-recording W-bMAE change (new − shipped): median "
                     f"{np.median([score(y[rec == i], pn[rec == i], rec[rec == i])[0] - score(y[rec == i], pr[rec == i], rec[rec == i])[0] for i in np.unique(rec)]):+.2f}",
-                    "- slowdown vs shipped: "
-                    f"{(res['new'][2] / res['new'][0]) / (res['ref'][2] / res['ref'][0]):.2f}x "
-                    "(same architecture, so this should be ~1.00x; A100 fit carries over from the shipped build)"]
+                    ] + ([f"- slowdown vs shipped: {(res['new'][2] / res['new'][0]) / (res['ref'][2] / res['ref'][0]):.2f}x "
+                          "(same architecture, so this should be ~1.00x; A100 fit carries over from the shipped build)"]
+                         if "ref" in res else [])
         rep.append("")
 
     rep[1:1] = ["", f"**Verdict: {'PASS' if not fails else 'FAIL (' + str(len(fails)) + ' checks)'}**", ""]
@@ -190,7 +201,7 @@ def main():
             "2-layer configs 1.5-2.3 worse in CV than the reference machine. No held-out data is left to",
             "measure the 540 build; the replay only shows it is intact."]
     text = "\n".join(rep) + "\n"
-    (run / "report_540.md").write_text(text, encoding="utf-8")
+    (run / f"report_{args.n_rec}.md").write_text(text, encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     print(text)
     sys.exit(1 if fails else 0)

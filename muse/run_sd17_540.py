@@ -5,6 +5,8 @@ shipped ``muse_v5.pt``) and runs ``train_final.py --with-test`` once per group,
 each in its own process with that group's ``SLEEP_*`` variables (class edges are
 fixed at import time). Resumable: a group whose ``group_<name>.pt`` exists is
 skipped. A group that does not report 540 training recordings is killed.
+``--without-test`` (with another ``--out``) is the control: the same recipe on
+the 500 train+val recordings, comparable with the shipped build on the 40.
 
     python muse/run_sd17_540.py [--out ../data/muse_runs/sd17_540] [--workers 2] [--threads 4]
 
@@ -51,7 +53,8 @@ def run_group(i, args, t0):
         return True
     env = {k: v for k, v in os.environ.items() if not k.startswith("SLEEP_")}
     env.update(g["env"], PYTHONUNBUFFERED="1")
-    cmd = [sys.executable, str(HERE / "train_final.py"), "--out", str(d), "--with-test",
+    cmd = [sys.executable, str(HERE / "train_final.py"), "--out", str(d),
+           *([] if args.without_test else ["--with-test"]),
            "--groups", json.dumps([[name, g["cfg"]]]), "--seeds", "0", "1", "2", "3",
            "--threads", str(args.threads)]
     STATE[i] = "running"
@@ -64,7 +67,7 @@ def run_group(i, args, t0):
             log.write(line)
             log.flush()
             if "training recordings" in line:
-                ok_n = line.split(":")[1].split()[0] == "540"
+                ok_n = line.split(":")[1].split()[0] == ("500" if args.without_test else "540")
                 if not ok_n:
                     p.kill()
                     STATE[i] = f"FAILED: {line.strip()}"
@@ -87,6 +90,8 @@ def main():
     ap.add_argument("--out", type=Path, default=HERE.parents[1] / "data/muse_runs/sd17_540")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--without-test", action="store_true",
+                    help="control run: same recipe on the 500 train+val recordings only")
     ap.add_argument("--only", type=int, nargs="+", help="group indices (default: all 17)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
