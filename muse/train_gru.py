@@ -312,6 +312,49 @@ def crop_starts(seqs, ids, gen, p, dev=False, min_len=12):
     return out
 
 
+def _dev_ref(v, mode):
+    """cv_gru.dev_reference for the modes the skip recipes use (epochs from index 0)."""
+    n = np.arange(len(v))
+    cum = np.cumsum(v, 0) / (n + 1)[:, None]
+    if mode == "cum":
+        return cum
+    c0 = np.vstack([np.zeros((1, v.shape[1])), np.cumsum(v, 0)])
+    start = 6 * (n // 6)
+    if mode == "ep":
+        return (c0[n + 1] - c0[start]) / (n + 1 - start)[:, None]
+    if mode == "pep":
+        prev = np.maximum(start - 6, 0)
+        out = (c0[start] - c0[prev]) / np.maximum(start - prev, 1)[:, None]
+        return np.where((start > 0)[:, None], out, cum)
+    raise ValueError(mode)
+
+
+def skip_any_starts(seqs, ids, gen, max_skip, k0, dev_modes=(), min_pre=6):
+    """skip_starts with a cut of any 0..max_skip windows, not whole 30-s epochs: the
+    sealed cut need not fall on the annotation grid, so the phase inputs and lattice
+    grid (counted from k0, a multiple of 6) carry no reliable epoch alignment.
+    Every deviation block is recomputed from the new start."""
+    assert k0 % 6 == 0
+    out = []
+    for i in ids:
+        s = seqs[i]
+        n = len(s[0])
+        n_pre = int((np.asarray(s[2]) < K).sum()) if s[3] is None else n
+        hi = max(0, min(max_skip, n_pre - min_pre))
+        cut = int(torch.randint(0, hi + 1, (1,), generator=gen))
+        s = [a[cut:] if isinstance(a, np.ndarray) and len(a) == n else a for a in s]
+        x = s[0]
+        if cut and dev_modes:
+            x = x.copy()
+            d0 = x.shape[1] // (1 + len(dev_modes))
+            v = x[:, :d0]
+            for j, m in enumerate(dev_modes, 1):
+                x[:, j * d0:(j + 1) * d0] = v - _dev_ref(v, m)
+        s[0], s[1] = x, np.asarray(s[1]) - cut + k0
+        out.append(tuple(s))
+    return out
+
+
 def skip_starts(seqs, ids, gen, max_skip, k0, dev_modes=(), min_pre=6):
     """Sealed stream since Nov 16: the opening minutes of each recording are not
     delivered and inference starts the window index at k0 (submission K0). Every
@@ -366,7 +409,8 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
             if cfg.get("skip", 0) > 0:                  # sealed-matched start loss, index from k0
                 dv = cfg.get("dev", False)
                 modes = () if not dv else (["cum"] if dv is True else dv.split("+"))
-                bs = skip_starts(tr_seqs, perm[i:i + 16], gen, cfg["skip"], cfg.get("k0", 24), modes)
+                fn = skip_any_starts if cfg.get("skip_any") else skip_starts
+                bs = fn(tr_seqs, perm[i:i + 16], gen, cfg["skip"], cfg.get("k0", 24), modes)
                 x, k, c, wt, rr = batchify(bs, range(len(bs)))
             elif cfg.get("crop", 0.0) > 0:             # no extra draws otherwise: old configs reproduce
                 assert cfg.get("dev", False) in (False, True, "cum") and not cfg.get("post"), cfg
