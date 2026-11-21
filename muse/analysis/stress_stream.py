@@ -6,6 +6,7 @@ after one distortion, to see which shift reproduces that pattern:
 
   none        as streamed in warm-up
   crop<M>     keep only the last M minutes before N2 (start cut: no device transient)
+  skip<M>     drop the first M minutes of every recording (recordings shorter than that vanish)
   prepend<M>  M minutes of another recording's start (with its device transient)
               before this recording: longer time to N2 than in training
   scale<f>    multiply the signal by f (units / gain change)
@@ -43,6 +44,11 @@ def recordings(shift, n_rec):
             m = int(float(shift[4:]) * 12)
             if n > m:
                 W, y = W[-m:], y[-m:]
+        elif shift.startswith("skip"):        # first M minutes never delivered (sealed Nov 16 update)
+            m = int(float(shift[4:]) * 12)
+            if n - m < 6:                       # nothing (or almost nothing) left before N2
+                continue
+            W, y = W[m:], y[m:]
         elif shift.startswith("prepend"):
             p = int(float(shift[7:]) * 12)
             j = (i + 1) % len(ns)

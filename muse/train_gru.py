@@ -312,6 +312,35 @@ def crop_starts(seqs, ids, gen, p, dev=False, min_len=12):
     return out
 
 
+def skip_starts(seqs, ids, gen, max_skip, k0, dev_modes=(), min_pre=6):
+    """Sealed stream since Nov 16: the opening minutes of each recording are not
+    delivered and inference starts the window index at k0 (submission K0). Every
+    sequence loses a uniform 0..max_skip windows from its start, in whole 30-s
+    epochs (6 windows: the epoch phase and lattice grid stay aligned since k0 is a
+    multiple of 6), keeping >= min_pre pre-N2 windows; its index becomes
+    k0, k0 + 1, ... (post-N2 windows continue after it). Deviation blocks of mode
+    "cum" are recomputed from the new start; "ep" blocks are unchanged (epoch-aligned)."""
+    assert k0 % 6 == 0 and max_skip % 6 == 0
+    out = []
+    for i in ids:
+        s = seqs[i]
+        n = len(s[0])
+        n_pre = int((np.asarray(s[2]) < K).sum()) if s[3] is None else n   # post-N2 windows: label K
+        hi = max(0, min(max_skip, n_pre - min_pre)) // 6
+        cut = 6 * int(torch.randint(0, hi + 1, (1,), generator=gen))
+        s = [a[cut:] if isinstance(a, np.ndarray) and len(a) == n else a for a in s]
+        x = s[0]
+        if cut and "cum" in dev_modes:
+            x = x.copy()
+            d0 = x.shape[1] // (1 + len(dev_modes))
+            v = x[:, :d0]
+            j = 1 + list(dev_modes).index("cum")
+            x[:, j * d0:(j + 1) * d0] = v - np.cumsum(v, 0) / np.arange(1, len(v) + 1)[:, None]
+        s[0], s[1] = x, np.asarray(s[1]) - cut + k0
+        out.append(tuple(s))
+    return out
+
+
 def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
     cfg = cfg or {}
     torch.manual_seed(seed)
@@ -334,7 +363,12 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
         model.train()
         perm = torch.randperm(len(tr_seqs), generator=gen).tolist()
         for i in range(0, len(perm), 16):
-            if cfg.get("crop", 0.0) > 0:               # no extra draws otherwise: old configs reproduce
+            if cfg.get("skip", 0) > 0:                  # sealed-matched start loss, index from k0
+                dv = cfg.get("dev", False)
+                modes = () if not dv else (["cum"] if dv is True else dv.split("+"))
+                bs = skip_starts(tr_seqs, perm[i:i + 16], gen, cfg["skip"], cfg.get("k0", 24), modes)
+                x, k, c, wt, rr = batchify(bs, range(len(bs)))
+            elif cfg.get("crop", 0.0) > 0:             # no extra draws otherwise: old configs reproduce
                 assert cfg.get("dev", False) in (False, True, "cum") and not cfg.get("post"), cfg
                 bs = crop_starts(tr_seqs, perm[i:i + 16], gen, cfg["crop"], bool(cfg.get("dev")))
                 x, k, c, wt, rr = batchify(bs, range(len(bs)))

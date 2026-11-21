@@ -1,0 +1,328 @@
+[
+ {
+  "name": "fp_reve_sd_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 0
+ },
+ {
+  "name": "reve_sd_s4_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "seed_offset": 4,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 1
+ },
+ {
+  "name": "reve_dev_sd_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "dev": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 2
+ },
+ {
+  "name": "reve_d4_sd_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "drop": 0.4,
+   "stack_drop": 0.5,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 3
+ },
+ {
+  "name": "lat_reve_sd_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "head": "lattice",
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 22,
+  "from_sd17": 4
+ },
+ {
+  "name": "lat_reve_d4_sd_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "head": "lattice",
+   "reve": true,
+   "drop": 0.4,
+   "stack_drop": 0.5,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 22,
+  "from_sd17": 5
+ },
+ {
+  "name": "post_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "post": "extra",
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 6
+ },
+ {
+  "name": "l2_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "layers": 2,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 7
+ },
+ {
+  "name": "lat_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "head": "lattice",
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 22,
+  "from_sd17": 8
+ },
+ {
+  "name": "fp_reve_dev_sd_mir_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "dev": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 9
+ },
+ {
+  "name": "lat_reve_dev_sd_mir_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "head": "lattice",
+   "reve": true,
+   "dev": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 22,
+  "from_sd17": 10
+ },
+ {
+  "name": "fp_rdsm_lr3_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": true,
+   "lr": 0.003,
+   "seed_offset": 10,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 11
+ },
+ {
+  "name": "fp_rdsm_aux03_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": true,
+   "aux": 0.3,
+   "seed_offset": 20,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 12
+ },
+ {
+  "name": "fp_rdsm_ep_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": "cum+ep",
+   "seed_offset": 30,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 13
+ },
+ {
+  "name": "fp_rdsm_lr4_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": true,
+   "lr": 0.004,
+   "seed_offset": 40,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 14
+ },
+ {
+  "name": "fp_rdsm_aux1_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": true,
+   "aux": 1.0,
+   "seed_offset": 50,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 15
+ },
+ {
+  "name": "fp_rdsm_pep_k",
+  "cfg": {
+   "hidden": 128,
+   "emb": 96,
+   "reve": true,
+   "stack_drop": 0.5,
+   "p_drop": 0.3,
+   "mirror": 0.5,
+   "dev": "cum+pep",
+   "seed_offset": 60,
+   "skip": 96,
+   "k0": 24
+  },
+  "env": {
+   "SLEEP_CLASSES": "fine",
+   "SLEEP_PHASE": "1"
+  },
+  "n_edges": 46,
+  "from_sd17": 16
+ }
+]
