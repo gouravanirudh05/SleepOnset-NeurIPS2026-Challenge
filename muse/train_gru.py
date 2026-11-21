@@ -285,6 +285,33 @@ def soft_targets(c, smooth):
     return q, valid
 
 
+def crop_starts(seqs, ids, gen, p, dev=False, min_len=12):
+    """Random start crops: sealed recordings may begin only minutes before N2.
+    Each sequence is cut with probability p at a uniform window that leaves at
+    least min_len windows; its window index (elapsed time, 30-s phase) restarts
+    at 0. dev (running-mean deviations, mode "cum"): the deviation half of the
+    inputs is recomputed from the new start, as streaming would."""
+    out = []
+    for i in ids:
+        s = seqs[i]
+        n = len(s[0])
+        cut = 0
+        if torch.rand(1, generator=gen).item() < p and n > min_len:
+            cut = int(torch.randint(0, n - min_len + 1, (1,), generator=gen))
+        if cut == 0:
+            out.append(s)
+            continue
+        s = [a[cut:] if isinstance(a, np.ndarray) and len(a) == n else a for a in s]
+        x = s[0].copy()
+        if dev:
+            d0 = x.shape[1] // 2
+            v = x[:, :d0]
+            x[:, d0:] = v - np.cumsum(v, 0) / np.arange(1, len(v) + 1)[:, None]
+        s[0], s[1] = x, np.arange(len(x))
+        out.append(tuple(s))
+    return out
+
+
 def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
     cfg = cfg or {}
     torch.manual_seed(seed)
@@ -307,7 +334,12 @@ def train_one(seed, tr_seqs, va, epochs, values, log, cfg=None):
         model.train()
         perm = torch.randperm(len(tr_seqs), generator=gen).tolist()
         for i in range(0, len(perm), 16):
-            x, k, c, wt, rr = batchify(tr_seqs, perm[i:i + 16])
+            if cfg.get("crop", 0.0) > 0:               # no extra draws otherwise: old configs reproduce
+                assert cfg.get("dev", False) in (False, True, "cum") and not cfg.get("post"), cfg
+                bs = crop_starts(tr_seqs, perm[i:i + 16], gen, cfg["crop"], bool(cfg.get("dev")))
+                x, k, c, wt, rr = batchify(bs, range(len(bs)))
+            else:
+                x, k, c, wt, rr = batchify(tr_seqs, perm[i:i + 16])
             logits, _ = model(augment(x, gen, cfg.get("noise", 0.1), cfg.get("p_drop", 0.15),
                                       cfg.get("stack_drop", 0.0), cfg.get("feat_drop", 0.0),
                                       cfg.get("mirror", 0.0), cfg.get("gain", 0.0)), k)

@@ -26,7 +26,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-RECIPE = json.loads((HERE / "sd17_groups.json").read_text())
+RECIPE = json.loads((HERE / (sys.argv[sys.argv.index("--recipe") + 1] if "--recipe" in sys.argv
+                                else "sd17_groups.json")).read_text())
 LOCK = threading.Lock()
 STATE = {}
 
@@ -92,8 +93,10 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--without-test", action="store_true",
                     help="control run: same recipe on the 500 train+val recordings only")
+    ap.add_argument("--recipe", default="sd17_groups.json", help="recipe JSON in muse/ (e.g. sdc_groups.json)")
     ap.add_argument("--only", type=int, nargs="+", help="group indices (default: all 17)")
     args = ap.parse_args()
+    args.out = args.out.resolve()        # groups run with cwd=muse/: never pass a relative path
     args.out.mkdir(parents=True, exist_ok=True)
     keep_awake()
     t0 = time.time()
